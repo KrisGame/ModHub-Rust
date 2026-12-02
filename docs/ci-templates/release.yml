@@ -1,0 +1,27 @@
+# INACTIVE TEMPLATE — see docs/CI.md for prerequisites.
+name: Release build plan
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: package-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  package:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # E13: protect an approval environment and verify tag, gates and signing prerequisites.
+      # Use isolated test credentials for rehearsals. Verify OS and updater signatures.
+      - run: pnpm install --frozen-lockfile
+      # Configure Tauri signing and the selected bundle format before enabling this command.
+      - run: pnpm tauri build -- --locked
+      # Add verified bundle path, SHA-256 generation, upgrade/install smoke and sanitized
+      # artifacts (7 days). Publication is a separate owner-approved operation.

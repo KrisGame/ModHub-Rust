@@ -68,3 +68,22 @@ SHA-256 ТЗ до и после PRE-03 — `B3DF36FA91E128F23256AD9AD35CFAE7BD96
 ### BLOCKED
 
 Блокеров для подготовки PRE-04 нет. Отдельная телеметрия создания именованной роли в доступной CLI-трассе не подтверждена.
+
+## PRE-04
+
+Дата проверки — 2 декабря 2026 года. Исходная ветка `main` была чистой, коммит `5de0b1cebad917f6ddc2941cd5c3cb4edf7234c1`. Remote отсутствует. SHA-256 ТЗ до и после работ — `B3DF36FA91E128F23256AD9AD35CFAE7BD96AAAD5C8BBA7A438D00FEFA0C2FA3`.
+
+| Статус | Проверка | Результат |
+|---|---|---|
+| VERIFIED | Среда | `just context`, `status`, `doctor` прошли через ранее установленный just 1.59.0. PowerShell 7.6.9, Node 26.13.1, pnpm 11.25.0, Python 3.14.3, Rust/Cargo 1.100.1, rustfmt 1.11.0-stable, Clippy 0.1.100 |
+| VERIFIED | Установка | Проверены x64-архивы официальных издателей по SHA-256 и запущены cargo-nextest 0.9.152, cargo-audit 0.23.0, cargo-deny 0.22.2, Gitleaks 8.30.1 и actionlint 1.7.12. PyYAML 6.0.3 загружен из wheel с проверенным хешем и использован при разборе YAML. Пути Rustup и Cargo сохранены |
+| VERIFIED | Ресурсы | До установки C: 64,13 ГиБ, D: 238,00 ГиБ. Доступно 1,37 из 7,34 ГиБ видимой ОЗУ. После установки C: 64,33 ГиБ, D: 237,93 ГиБ, ОЗУ доступно 2,06 ГиБ. Компиляция инструментов не потребовалась |
+| VERIFIED | `ci-check` | PowerShell syntax, Markdown-ссылки, форматирование, YAML/TOML, 22 Skills и восемь ролей. actionlint принял рабочий workflow и пять шаблонов. Проверены 41 ссылка индекса ТЗ и SHA-256 |
+| VERIFIED | Сканирование секретов | Gitleaks завершился с кодом 0 по рабочим файлам, индексу и истории. Изолированные тесты с синтетическим маркером подтвердили обнаружение в каждой области и отсутствие сырого значения в выводе |
+| VERIFIED | QOL | `lint`, `format`, `quality`, `quality-quick`, `secrets-check`, `ci-check`, `check` вернули 0. `test`, `audit`, `quality-feature`, `quality-critical` вернули 3. `test-rust`, `test-ui`, `e2e`, `benchmark` вернули 2 |
+| VERIFIED | Отказ | Изолированно проверены дубли YAML-ключей, неверный workflow и пробел в неотслеживаемом файле. Команды завершились с кодом 1. Код ошибки сохранился при отложенных шагах |
+| VERIFIED | Независимое ревью | Один security-reviewer проверил входы CLI, QOL, workflow, Gitleaks и границы PRE-04. Диагностика больше не печатает исходные строки. Сканирование истории включает diff merge-коммитов. Повторяющиеся YAML-ключи отклоняются |
+| CONFIGURED | GitHub | Infrastructure CI, Dependabot для `github-actions`, шаблоны issue/PR и приватного security report. Rust, frontend, E2E, cross-platform и release находятся в [неактивных шаблонах](ci-templates/) |
+| DEFERRED | Hosted и продукт | GitHub Actions и Dependabot ожидают remote. Rust workspace, frontend и Tauri отсутствуют. Тесты, сборки, native smoke, аудит графов зависимостей, измерения и релиз ожидают критериев [активации](CI.md#условия-активации) |
+
+Уровни и статусы описаны в [QUALITY_GATES.md](QUALITY_GATES.md). Следующая задача — MH-P05-01 по отдельному заданию владельца. Настройки GitHub и приватный канал раскрытия потребуются после создания remote.

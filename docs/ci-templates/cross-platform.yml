@@ -1,0 +1,30 @@
+# INACTIVE TEMPLATE — see docs/CI.md for prerequisites.
+name: Cross-platform CI
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: platform-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  platform:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, ubuntu-24.04, macos-15]
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Set up Rust, Node/pnpm and platform WebView/build dependencies per runner.
+      - run: pnpm install --frozen-lockfile
+      - run: cargo check --workspace --locked
+      - run: cargo nextest run --workspace --locked
+      - run: pnpm build
+      # Run the confirmed desktop smoke for the runner before declaring support.

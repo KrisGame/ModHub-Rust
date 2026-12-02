@@ -1,4 +1,5 @@
 * text=auto
+/.gitattributes text eol=lf
 *.md text eol=lf
 # Preserve the owner's exact specification bytes.
 /MODHUB_SPEC.md -text !eol diff
@@ -11,6 +12,8 @@
 *.tsx text eol=lf
 *.ps1 text eol=lf
 *.psd1 text eol=lf
+scripts/*.py text eol=lf
+scripts/quality-requirements.txt text eol=lf
 justfile text eol=lf
 *.cmd text eol=crlf
 *.bat text eol=crlf

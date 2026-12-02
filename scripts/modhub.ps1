@@ -3,7 +3,8 @@
 param(
     [Parameter(Mandatory)]
     [ValidateSet('doctor', 'status', 'context', 'verify', 'bootstrap', 'check', 'agents', 'skills', 'agent-check',
-        'dev', 'test', 'lint', 'format', 'build', 'audit', 'e2e', 'benchmark')]
+        'dev', 'test', 'test-rust', 'test-ui', 'lint', 'format', 'build', 'audit', 'e2e', 'benchmark',
+        'quality', 'quality-quick', 'quality-feature', 'quality-critical', 'secrets-check', 'ci-check')]
     [string]$Command
 )
 
@@ -19,7 +20,11 @@ $requiredFiles = @(
     'docs/ARCHITECTURE.md', 'docs/DEVELOPMENT_RULES.md', 'docs/DEVELOPMENT.md',
     'docs/RESOURCE_PROFILE.md', 'docs/SETUP_REPORT.md', 'docs/adr/README.md',
     'docs/adr/0001-technology-stack.md', 'docs/adr/0002-greenfield.md',
-    'docs/adr/0003-modular-monolith.md', 'docs/adr/0004-local-storage.md'
+    'docs/adr/0003-modular-monolith.md', 'docs/adr/0004-local-storage.md',
+    'docs/QUALITY_GATES.md', 'docs/TESTING.md', 'docs/UI_TESTING.md', 'docs/SECURITY_ENGINEERING.md',
+    'docs/PERFORMANCE.md', 'docs/CI.md', '.github/workflows/infrastructure.yml', '.github/dependabot.yml',
+    'scripts/quality_check.py', 'scripts/install-quality-tools.ps1', 'scripts/quality-tools.json',
+    'scripts/quality-requirements.txt', 'scripts/gitleaks.toml'
 )
 
 function Import-LocalProfile {
@@ -217,10 +222,90 @@ function Invoke-Bootstrap {
     return 0
 }
 
+function Get-ProjectPython {
+    $python = Get-Command python, python3 -CommandType Application -ErrorAction SilentlyContinue |
+        Where-Object { !$IsWindows -or $_.Source -notmatch '[\\/]Microsoft[\\/]WindowsApps[\\/]' } |
+        Select-Object -First 1
+    if (!$python) { throw 'BLOCKED Python 3.11+ is required for infrastructure checks.' }
+    & $python.Source -B -c 'import sys; sys.exit(sys.version_info < (3, 11))'
+    if ($LASTEXITCODE -ne 0) { throw 'BLOCKED Python 3.11+ is required for infrastructure checks.' }
+    return $python.Source
+}
+
+function Invoke-ProjectPython {
+    param([string]$Script, [string]$Argument)
+    & (Get-ProjectPython) -B (Join-Path $PSScriptRoot $Script) $Argument | Out-Host
+    return $LASTEXITCODE
+}
+
+function Invoke-QualityLint {
+    Invoke-Verification
+    $scripts = @(git -c core.quotePath=false ls-files --deduplicate --cached --others --exclude-standard -- '*.ps1' '*.psd1')
+    if ($LASTEXITCODE -ne 0) { throw 'Git could not enumerate PowerShell files.' }
+    foreach ($path in $scripts) {
+        if (!(Test-Path -LiteralPath $path -PathType Leaf)) { continue }
+        $tokens = $null
+        $parseErrors = $null
+        $null = [Management.Automation.Language.Parser]::ParseFile(
+            (Join-Path $repoRoot $path), [ref]$tokens, [ref]$parseErrors
+        )
+        if ($parseErrors.Count) { throw "Invalid PowerShell: ${path}:$($parseErrors[0].Extent.StartLineNumber)" }
+    }
+    Write-Host 'VERIFIED PowerShell repository syntax'
+    if ((Invoke-ProjectPython 'agent_check.py' 'agent-check') -ne 0) { return 1 }
+    if ((Invoke-ProjectPython 'quality_check.py' 'static') -ne 0) { return 1 }
+    if (!(Get-Command actionlint -CommandType Application -ErrorAction SilentlyContinue)) {
+        Write-Host 'BLOCKED actionlint unavailable. See docs/DEVELOPMENT.md.'
+        return 1
+    }
+    $diagnosticFormat = '{{range .}}{{.Filepath}}:{{.Line}}:{{.Column}} [{{.Kind}}]{{println}}{{end}}'
+    $diagnostics = @(actionlint -no-color -format $diagnosticFormat 2>$null)
+    if ($LASTEXITCODE -ne 0) {
+        $diagnostics | Out-Host
+        throw 'actionlint rejected the active workflow or could not run.'
+    }
+    $templates = @(Get-ChildItem -LiteralPath 'docs/ci-templates' -File -Filter '*.yml' |
+        ForEach-Object { $_.FullName })
+    if ($templates.Count -ne 5) { throw 'Expected five inactive workflow templates.' }
+    $diagnostics = @(actionlint -no-color -format $diagnosticFormat @templates 2>$null)
+    if ($LASTEXITCODE -ne 0) {
+        $diagnostics | Out-Host
+        throw 'actionlint rejected a workflow template or could not run.'
+    }
+    Write-Host 'VERIFIED active workflow and five inactive templates (actionlint)'
+    return 0
+}
+
+function Invoke-QualityChecks {
+    param([string[]]$Checks)
+    $ran = $false
+    $deferred = $false
+    $failed = $false
+    foreach ($check in $Checks) {
+        & $PSCommandPath -Command $check | Out-Host
+        switch ($LASTEXITCODE) {
+            0 { $ran = $true }
+            2 { $deferred = $true }
+            3 { $ran = $true; $deferred = $true }
+            default { $failed = $true }
+        }
+    }
+    if ($failed) { return 1 }
+    if (!$deferred) { return 0 }
+    if (!$ran) { return 2 }
+    Write-Host 'VERIFIED completed checks. DEFERRED pending checks.'
+    return 3
+}
+
 $exitCode = 0
 Push-Location -LiteralPath $repoRoot
 try {
     Import-LocalProfile
+    $qualityBin = Join-Path $repoRoot '.modhub/quality/bin'
+    if ((Test-Path -LiteralPath $qualityBin -PathType Container) -and
+        $qualityBin -notin ($env:Path -split [IO.Path]::PathSeparator)) {
+        $env:Path = $qualityBin + [IO.Path]::PathSeparator + $env:Path
+    }
     $hasRust = Test-Path -LiteralPath 'Cargo.toml' -PathType Leaf
     $hasFrontend = Test-Path -LiteralPath 'apps/desktop/package.json' -PathType Leaf
     switch ($Command) {
@@ -243,14 +328,7 @@ try {
         }
         'verify' { Invoke-Verification }
         { $_ -in @('agents', 'skills', 'agent-check') } {
-            $python = Get-Command python, python3 -CommandType Application -ErrorAction SilentlyContinue |
-                Where-Object { !$IsWindows -or $_.Source -notmatch '[\\/]Microsoft[\\/]WindowsApps[\\/]' } |
-                Select-Object -First 1
-            if (!$python) { throw 'Python 3.11+ is required for the local agent checks.' }
-            & $python.Source -B -c 'import sys; sys.exit(sys.version_info < (3, 11))'
-            if ($LASTEXITCODE -ne 0) { throw 'Python 3.11+ is required for the local agent checks.' }
-            & $python.Source -B (Join-Path $repoRoot 'scripts/agent_check.py') $Command | Out-Host
-            $exitCode = $LASTEXITCODE
+            $exitCode = Invoke-ProjectPython 'agent_check.py' $Command
         }
         'bootstrap' { $exitCode = Invoke-Bootstrap }
         'check' {
@@ -262,13 +340,43 @@ try {
                 Write-Host 'VERIFIED infrastructure only. Product manifests are absent.'
             }
         }
+        'lint' { $exitCode = Invoke-QualityLint }
+        'format' {
+            $null = @(git diff --check HEAD -- 2>&1)
+            if ($LASTEXITCODE -ne 0) { throw 'Git whitespace validation failed in the working tree.' }
+            $null = @(git diff --cached --check -- 2>&1)
+            if ($LASTEXITCODE -ne 0) { throw 'Git whitespace validation failed in the index.' }
+            $exitCode = Invoke-ProjectPython 'quality_check.py' 'format'
+        }
+        'secrets-check' { $exitCode = Invoke-ProjectPython 'quality_check.py' 'secrets' }
+        'test' { $exitCode = Invoke-QualityChecks @('verify', 'agent-check', 'test-rust', 'test-ui') }
+        'audit' {
+            $exitCode = Invoke-QualityChecks @('secrets-check')
+            Write-Host 'DEFERRED dependency audit: connect Cargo/pnpm audit and license policy at E00.'
+            if ($exitCode -eq 0) { $exitCode = 3 }
+        }
+        { $_ -in @('quality', 'quality-quick') } {
+            $exitCode = Invoke-QualityChecks @('lint', 'format')
+        }
+        'quality-feature' {
+            $exitCode = Invoke-QualityChecks @('quality-quick', 'test-rust', 'test-ui', 'build', 'e2e')
+        }
+        'quality-critical' {
+            $exitCode = Invoke-QualityChecks @('quality-feature', 'audit', 'benchmark')
+        }
+        'ci-check' { $exitCode = Invoke-QualityChecks @('quality-quick', 'secrets-check') }
         default {
-            Write-Host "DEFERRED $Command. Product recipe is pending the corresponding implementation stage."
+            Write-Host "DEFERRED $Command. Activate the product recipe at its documented stage."
             $exitCode = 2
         }
     }
 } catch {
-    [Console]::Error.WriteLine("FAIL $Command | $($_.Exception.Message)")
+    $message = $_.Exception.Message
+    if ($message.StartsWith('BLOCKED ')) {
+        [Console]::Error.WriteLine($message)
+    } else {
+        [Console]::Error.WriteLine("FAILED $Command | $message")
+    }
     $exitCode = 1
 } finally {
     Pop-Location

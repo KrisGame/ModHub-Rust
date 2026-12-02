@@ -1,0 +1,40 @@
+# INACTIVE TEMPLATE — see docs/CI.md for prerequisites.
+name: E2E CI
+on:
+  pull_request:
+    paths: ['apps/**', 'crates/**', 'tests/**', 'pnpm-lock.yaml', 'Cargo.lock', 'playwright.config.ts', '.github/workflows/e2e.yml']
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: browser-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  browser:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # E01: set up Node/pnpm, a fixture-backed web server, screenshot and axe suites.
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec playwright install chromium
+      - run: pnpm exec playwright test
+      # On failure, add a pinned upload action for sanitized reports with retention-days: 7.
+  desktop:
+    # Activate after the native pilot confirms prerequisites and the fixture profile.
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Install the selected Rust/Node toolchain and native WebView/WebDriver prerequisites.
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test:desktop
