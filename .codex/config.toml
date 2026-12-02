@@ -1,0 +1,8 @@
+[agents]
+max_concurrent_threads_per_session = 1
+
+[mcp_servers.openaiDeveloperDocs]
+url = "https://developers.openai.com/mcp"
+
+[mcp_servers.context7]
+url = "https://mcp.context7.com/mcp"

@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('doctor', 'status', 'context', 'verify', 'bootstrap', 'check',
+    [ValidateSet('doctor', 'status', 'context', 'verify', 'bootstrap', 'check', 'agents', 'skills', 'agent-check',
         'dev', 'test', 'lint', 'format', 'build', 'audit', 'e2e', 'benchmark')]
     [string]$Command
 )
@@ -237,10 +237,21 @@ try {
                 Write-Host "Next | $(Get-StateSection -Text $state -Heading 'Next recommended task')"
                 Write-Host 'Read | AGENTS.md -> docs/PROJECT_STATE.md -> docs/TASKS.md -> docs/SPEC_INDEX.md'
                 Write-Host 'Architecture | docs/ARCHITECTURE.md, docs/adr/README.md'
+                Write-Host 'Agent workflows | docs/CONTEXT_STRATEGY.md, docs/SKILLS_INDEX.md'
                 Write-Host 'Validation | docs/SETUP_REPORT.md'
             }
         }
         'verify' { Invoke-Verification }
+        { $_ -in @('agents', 'skills', 'agent-check') } {
+            $python = Get-Command python, python3 -CommandType Application -ErrorAction SilentlyContinue |
+                Where-Object { !$IsWindows -or $_.Source -notmatch '[\\/]Microsoft[\\/]WindowsApps[\\/]' } |
+                Select-Object -First 1
+            if (!$python) { throw 'Python 3.11+ is required for the local agent checks.' }
+            & $python.Source -B -c 'import sys; sys.exit(sys.version_info < (3, 11))'
+            if ($LASTEXITCODE -ne 0) { throw 'Python 3.11+ is required for the local agent checks.' }
+            & $python.Source -B (Join-Path $repoRoot 'scripts/agent_check.py') $Command | Out-Host
+            $exitCode = $LASTEXITCODE
+        }
         'bootstrap' { $exitCode = Invoke-Bootstrap }
         'check' {
             Invoke-Verification

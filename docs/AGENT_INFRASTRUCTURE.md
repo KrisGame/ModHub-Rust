@@ -1,0 +1,39 @@
+# Агентная инфраструктура
+
+Проектные настройки PRE-03 рассчитаны на Codex Desktop 26.1123.12889.0 и поставляемый CLI 0.173.0-alpha.4.1. Фактические проверки конкретного сеанса приведены в [отчёте](SETUP_REPORT.md#pre-03).
+
+## Форматы и обнаружение
+
+| Возможность | Настройка ModHub |
+|---|---|
+| Skills | 22 каталога в `.agents/skills/` с `SKILL.md` и YAML-полями `name`, `description`. Codex читает метаданные при выборе, полный текст — при применении. Навыки могут выбираться автоматически или явно через `$имя-навыка`. |
+| Области Skills | Codex сканирует `.agents/skills` от текущего каталога до корня репозитория, отдельно загружает пользовательские `~/.agents/skills`, системные и управляемые навыки. Одноимённые навыки автоматически не объединяются. |
+| Субагенты | Отдельный TOML на роль в `.codex/agents/`. Поля `name`, `description`, `developer_instructions`. Личное размещение поддерживается в `~/.codex/agents/`. Модель и уровень рассуждений в проектных ролях наследуются. |
+| Параллельность | `[agents]` задаёт `max_concurrent_threads_per_session = 1`. Ключ считает только открытые дочерние потоки, основной поток исключён. Роли и [регламент](AGENT_WORKFLOW.md) запрещают вложенное делегирование. |
+| Запись и разрешения | Дочерние роли наследуют политику родителя. Официальный формат текущего Codex не даёт переопределить `sandbox_mode` в отдельной роли. Инструкции read-only задают поведение. Для технической изоляции запускай весь обзорный сеанс в режиме read-only. |
+| MCP | Проект объявляет только HTTPS MCP для публичной документации. Состояние и политика запросов описаны в [MCP_SETUP.md](MCP_SETUP.md). |
+| Браузер | Встроенная вкладка подходит для локального smoke, взаимодействия и снимков. Администрирование DevTools зависит от режима и политики сеанса. Результат web-теста не подтверждает нативный IPC. |
+
+[Skills](https://learn.chatgpt.com/docs/build-skills) · [Субагенты](https://learn.chatgpt.com/docs/agent-configuration/subagents) · [Параметры Codex](https://learn.chatgpt.com/docs/config-file/config-reference) · [Браузер](https://learn.chatgpt.com/docs/browser)
+
+## Приоритет настроек
+
+Управляемые требования ограничивают доступные значения. Приоритет настроек сверху вниз — аргументы CLI, доверенные проектные слои от корня до CWD с приоритетом ближайшего, выбранный профиль, пользовательский конфиг, управляемые облачные значения, системные значения и встроенные defaults. Codex читает проектную `.codex/config.toml` только для доверенного проекта. У ModHub отсутствуют проектные переопределения песочницы, сети, моделей и подтверждений. [Основы конфигурации](https://learn.chatgpt.com/docs/config-file/config-basic) · [Проектные слои](https://learn.chatgpt.com/docs/config-file/config-advanced)
+
+## Обновление сеанса
+
+Для нового проекта начни новый чат из корня ModHub и проверь доступность project Skills и ролей. Skills обычно обнаруживаются автоматически. Если изменения не видны, перезапусти Codex. Для MCP подтверди обнаружение и реальный вызов в новом сеансе. Появление записи в конфиге подтверждает только настройку.
+
+## Local Environments и действия
+
+Local Environments настраиваются в Codex Desktop. Открой настройки приложения, выбери **Local Environments**, добавь окружение для корня ModHub. В разделе действий выбери **Add action**. В платформенно-специфичное поле Windows вставь команду из таблицы. Запускай действия с корнем репозитория как рабочей папкой. Прямой вызов PowerShell работает и без just в PATH, а Git-действия используют [указанный режим доверия](DEVELOPMENT.md#команды). Поле setup script оставь пустым.
+
+| Действие | Команда |
+|---|---|
+| Doctor | `pwsh -NoProfile -File ./scripts/modhub.ps1 -Command doctor` |
+| Status | `pwsh -NoProfile -File ./scripts/modhub.ps1 -Command status` |
+| Context | `pwsh -NoProfile -File ./scripts/modhub.ps1 -Command context` |
+| Verify | `pwsh -NoProfile -File ./scripts/modhub.ps1 -Command verify` |
+| Agent Check | `pwsh -NoProfile -File ./scripts/modhub.ps1 -Command agent-check` |
+
+Run, Test, Build, Audit и E2E отложены до реализованных команд. Файл окружения создаётся приложением через UI. [Local Environments](https://learn.chatgpt.com/docs/environments/local-environment)
