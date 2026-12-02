@@ -26,7 +26,7 @@
 
 ## Local Environments и действия
 
-Local Environments настраиваются в Codex Desktop. Открой настройки приложения, выбери **Local Environments**, добавь окружение для корня ModHub. В разделе действий выбери **Add action**. В платформенно-специфичное поле Windows вставь команду из таблицы. Запускай действия с корнем репозитория как рабочей папкой. Прямой вызов PowerShell работает и без just в PATH, а Git-действия используют [указанный режим доверия](DEVELOPMENT.md#команды). Поле setup script оставь пустым.
+Local Environments настраиваются в Codex Desktop. Открой настройки приложения, выбери **Local Environments**, добавь окружение для корня ModHub. В разделе действий выбери **Add action**. В платформенно-специфичное поле Windows вставь команду из таблицы. Запускай действия с корнем репозитория как рабочей папкой. Прямой вызов PowerShell работает и без just в PATH. При ошибке принадлежности репозитория используй [процедуру для Git в песочнице](DEVELOPMENT.md#доступ-git-в-песочнице). Поле setup script оставь пустым.
 
 | Действие | Команда |
 |---|---|
@@ -36,4 +36,4 @@ Local Environments настраиваются в Codex Desktop. Открой н�
 | Verify | `pwsh -NoProfile -File ./scripts/modhub.ps1 -Command verify` |
 | Agent Check | `pwsh -NoProfile -File ./scripts/modhub.ps1 -Command agent-check` |
 
-Run, Test, Build, Audit и E2E отложены до реализованных команд. Файл окружения создаётся приложением через UI. [Local Environments](https://learn.chatgpt.com/docs/environments/local-environment)
+`test` и `audit` уже выполняют инфраструктурные проверки и сообщают о частичном результате. Действия для запуска, сборки и E2E имеют смысл после активации продуктовых рецептов. Файл окружения создаётся приложением через UI. [Local Environments](https://learn.chatgpt.com/docs/environments/local-environment)

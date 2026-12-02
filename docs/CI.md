@@ -27,3 +27,9 @@
 В Dependabot включён только `github-actions` по существующей структуре. Добавь cargo и npm (pnpm) только при появлении поддерживаемых манифестов и lockfiles. Обновления зависимостей проходят review и CI, без автоматического merge. [Dependabot options](https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference).
 
 Настрой ruleset main с обязательным Infrastructure CI, PR review и запретом force push. После подключения продуктовых jobs потребуй соответствующие статусы. Настрой secret scanning и push protection, если они доступны. Включи проверку зависимостей для поддерживаемых lockfiles. Проверь поведение на обычном и стороннем PR, обнови список обязательных проверок по фактическим именам. Приватный канал раскрытия указывает владелец. [Rulesets](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/about-rulesets).
+
+## Перед публичным размещением
+
+1. Владелец утверждает лицензию ModHub, условия распространения и приватный канал из [SECURITY.md](../SECURITY.md).
+2. Проверь список публичных файлов, README, шаблоны, зависимости, историю и раскрываемые Git имена и адреса авторов. Повтори `just secrets-check`. Использование noreply для новых коммитов само по себе не меняет уже записанные адреса.
+3. После отдельного разрешения создай remote и проверь первый hosted-запуск Infrastructure CI и доступность Dependabot. Применяй обязательные статусы к фактическим именам jobs и закрой остальные пункты защиты main.

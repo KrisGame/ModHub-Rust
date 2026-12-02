@@ -264,15 +264,21 @@ function Invoke-QualityLint {
         $diagnostics | Out-Host
         throw 'actionlint rejected the active workflow or could not run.'
     }
-    $templates = @(Get-ChildItem -LiteralPath 'docs/ci-templates' -File -Filter '*.yml' |
-        ForEach-Object { $_.FullName })
-    if ($templates.Count -ne 5) { throw 'Expected five inactive workflow templates.' }
-    $diagnostics = @(actionlint -no-color -format $diagnosticFormat @templates 2>$null)
-    if ($LASTEXITCODE -ne 0) {
-        $diagnostics | Out-Host
-        throw 'actionlint rejected a workflow template or could not run.'
+    $templateDir = 'docs/ci-templates'
+    $templates = @(
+        if (Test-Path -LiteralPath $templateDir -PathType Container) {
+            Get-ChildItem -LiteralPath $templateDir -File -Filter '*.yml' |
+                ForEach-Object { $_.FullName }
+        }
+    )
+    if ($templates.Count -gt 0) {
+        $diagnostics = @(actionlint -no-color -format $diagnosticFormat @templates 2>$null)
+        if ($LASTEXITCODE -ne 0) {
+            $diagnostics | Out-Host
+            throw 'actionlint rejected a workflow template or could not run.'
+        }
     }
-    Write-Host 'VERIFIED active workflow and five inactive templates (actionlint)'
+    Write-Host "VERIFIED active workflows and $($templates.Count) inactive templates (actionlint)"
     return 0
 }
 
