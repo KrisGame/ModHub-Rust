@@ -1,0 +1,25 @@
+* text=auto
+*.md text eol=lf
+# Preserve the owner's exact specification bytes.
+/MODHUB_SPEC.md -text !eol diff
+*.toml text eol=lf
+*.yaml text eol=lf
+*.yml text eol=lf
+*.json text eol=lf
+*.rs text eol=lf
+*.ts text eol=lf
+*.tsx text eol=lf
+*.ps1 text eol=lf
+*.psd1 text eol=lf
+justfile text eol=lf
+*.cmd text eol=crlf
+*.bat text eol=crlf
+*.png binary
+*.jpg binary
+*.webp binary
+*.ico binary
+*.zip binary
+*.jar binary
+*.mrpack binary
+*.sqlite3 binary
+*.pdf binary
