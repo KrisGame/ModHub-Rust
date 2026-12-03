@@ -72,9 +72,15 @@ impl Transport {
             .https_only(base.scheme() == "https")
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
-            .no_proxy()
-            .build()
-            .map_err(|_| SourceError::Unavailable)?;
+            .no_proxy();
+        // The socket fixture serves one scripted response per connection.
+        #[cfg(test)]
+        let client = if base.scheme() == "http" && base.host_str() == Some("127.0.0.1") {
+            client.pool_max_idle_per_host(0)
+        } else {
+            client
+        };
+        let client = client.build().map_err(|_| SourceError::Unavailable)?;
         Ok(Self {
             base,
             client,

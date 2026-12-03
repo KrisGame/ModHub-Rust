@@ -9,6 +9,8 @@ fn main() {
             "get_job",
             "cancel_job",
             "start_catalog_search",
+            "next_catalog_page",
+            "list_catalog_categories",
             "cancel_catalog_search",
         ]));
     tauri_build::try_build(attributes).expect("failed to configure the ModHub application");

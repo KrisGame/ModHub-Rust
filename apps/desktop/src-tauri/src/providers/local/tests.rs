@@ -50,6 +50,9 @@ fn mismatched_filename_uses_fabric_metadata_and_hashes() {
                     categories: None,
                     game_version: Some(GameVersion(external("1.21.1".into()).unwrap())),
                     loader: Some(Loader::Fabric),
+                    license: None,
+                    environment: None,
+                    release_channel: None,
                     sort: Sort::Relevance,
                     locale: None,
                     page: PageRequest::Offset {

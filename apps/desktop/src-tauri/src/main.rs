@@ -26,6 +26,8 @@ fn with_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builde
         jobs_ipc::get_job,
         jobs_ipc::cancel_job,
         catalog_ipc::start_catalog_search,
+        catalog_ipc::next_catalog_page,
+        catalog_ipc::list_catalog_categories,
         catalog_ipc::cancel_catalog_search
     ])
 }
@@ -189,6 +191,11 @@ mod tests {
         valid["query"]["sources"] = json!(["local"]);
         for (command, payload) in [
             ("start_catalog_search", valid),
+            (
+                "next_catalog_page",
+                json!({"requestId":id,"source":"modrinth","page":2}),
+            ),
+            ("list_catalog_categories", json!({"source":"local"})),
             ("cancel_catalog_search", cancel),
         ] {
             assert!(get_ipc_response(&other, request(command, payload.clone())).is_err());

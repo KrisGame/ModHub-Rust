@@ -87,7 +87,7 @@ impl LocalProvider {
                         ContentKind::DataPack,
                     ],
                     search_filters: vec![Filter::ContentKind, Filter::GameVersion, Filter::Loader],
-                    search_sorts: vec![Sort::Relevance],
+                    search_sorts: vec![Sort::Relevance, Sort::Title],
                     search_pagination: Pagination::Offset {
                         max_offset: None,
                         max_limit: NonZeroU32::new(32).unwrap(),
@@ -232,7 +232,7 @@ impl ContentProvider for LocalProvider {
                 return Err(SourceError::InvalidRequest);
             };
             let query = request.query.map(|query| query.to_lowercase());
-            let hits: Vec<_> = self
+            let mut hits: Vec<_> = self
                 .items
                 .iter()
                 .filter(|item| {
@@ -259,6 +259,14 @@ impl ContentProvider for LocalProvider {
                         })
                 })
                 .collect();
+            if request.sort == Sort::Title {
+                hits.sort_by_cached_key(|item| {
+                    let SourceId::Local(key) = &item.project.id.0 else {
+                        unreachable!()
+                    };
+                    (item.project.title.to_lowercase(), key.as_str())
+                });
+            }
             let total = hits.len() as u64;
             let items = hits
                 .into_iter()

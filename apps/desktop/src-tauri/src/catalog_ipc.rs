@@ -4,9 +4,10 @@ use tauri::{State, Webview};
 use uuid::Uuid;
 
 use crate::{
-    catalog::{Catalog, Query, Update},
+    catalog::{Catalog, CategoryOption, Query, Update},
     error::AppError,
 };
+use modhub::providers::Source;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -19,6 +20,20 @@ struct Start {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Cancel {
     request_id: Uuid,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Next {
+    request_id: Uuid,
+    source: Source,
+    page: u8,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Categories {
+    source: Source,
 }
 
 fn parse<T: serde::de::DeserializeOwned>(
@@ -55,4 +70,22 @@ pub(crate) fn cancel_catalog_search(
     let args: Cancel = parse(request, "cancel_catalog_search")?;
     state.cancel(args.request_id);
     Ok(())
+}
+
+#[tauri::command]
+pub(crate) fn next_catalog_page(
+    state: State<'_, Catalog>,
+    request: Request<'_>,
+) -> Result<bool, AppError> {
+    let args: Next = parse(request, "next_catalog_page")?;
+    Ok(state.next(args.request_id, args.source, args.page))
+}
+
+#[tauri::command]
+pub(crate) async fn list_catalog_categories(
+    state: State<'_, Catalog>,
+    request: Request<'_>,
+) -> Result<Vec<CategoryOption>, AppError> {
+    let args: Categories = parse(request, "list_catalog_categories")?;
+    state.categories(args.source).await
 }

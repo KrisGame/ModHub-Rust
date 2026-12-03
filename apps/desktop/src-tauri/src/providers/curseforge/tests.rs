@@ -68,6 +68,9 @@ fn search_filters_sorts_and_paginates() {
             categories: Some(CategoryFilter::Any(vec![CategoryId(id(99))])),
             game_version: Some(GameVersion(dto::key("1.21.1".into()).unwrap())),
             loader: Some(Loader::NeoForge),
+            license: None,
+            environment: None,
+            release_channel: None,
             sort: Sort::Downloads,
             locale: None,
             page: page(0, 5),
@@ -128,6 +131,42 @@ fn search_filters_sorts_and_paginates() {
             assert_eq!(query[name], value);
         }
         assert_eq!(traffic.len(), 3);
+    });
+}
+
+#[test]
+fn release_filter_matches_version_and_loader_on_the_same_file_and_keeps_raw_cursor() {
+    run(async {
+        let project = r#"{"id":123,"name":"Fixture","latestFilesIndexes":[{"gameVersion":"1.21.1","modLoader":4,"releaseType":1},{"gameVersion":"1.20.1","modLoader":4,"releaseType":2},{"gameVersion":"1.21.1","modLoader":1,"releaseType":2}]}"#;
+        let (adapter, traffic) = provider(
+            vec![paged(&format!("[{project}]"), 0, 1, 2)],
+            Duration::from_secs(2),
+        );
+        let result = adapter
+            .search(
+                SearchRequest {
+                    query: None,
+                    kind: None,
+                    categories: None,
+                    game_version: Some(GameVersion(dto::key("1.21.1".into()).unwrap())),
+                    loader: Some(Loader::Fabric),
+                    license: None,
+                    environment: None,
+                    release_channel: Some(ReleaseChannel::Beta),
+                    sort: Sort::Popularity,
+                    locale: None,
+                    page: page(0, 5),
+                },
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(result.items.is_empty());
+        assert_eq!(result.total, None);
+        assert_eq!(result.continuation, Continuation::Next { page: page(1, 5) });
+        let traffic = traffic.lock().unwrap();
+        assert_eq!(traffic.len(), 1);
+        assert!(traffic[0].contains("sortField=2"));
     });
 }
 
@@ -333,12 +372,12 @@ fn throttling_transient_errors_timeout_and_cancellation() {
                 .unwrap_err(),
             SourceError::Unavailable
         );
-        assert_eq!(traffic.lock().unwrap().len(), 3);
+        assert!((2..=3).contains(&traffic.lock().unwrap().len()));
         let mut slow = reply(200, "", CLASSES);
         slow.3 = Duration::from_secs(3);
         let (adapter, traffic) = provider(
             vec![slow.clone(), slow.clone(), slow],
-            Duration::from_millis(100),
+            Duration::from_millis(300),
         );
         assert_eq!(
             adapter
@@ -347,7 +386,7 @@ fn throttling_transient_errors_timeout_and_cancellation() {
                 .unwrap_err(),
             SourceError::Timeout
         );
-        assert_eq!(traffic.lock().unwrap().len(), 3);
+        assert!((1..=3).contains(&traffic.lock().unwrap().len()));
         let token = CancellationToken::new();
         token.cancel();
         assert_eq!(

@@ -37,6 +37,9 @@ pub enum Filter {
     CategoryAll,
     GameVersion,
     Loader,
+    License,
+    Environment,
+    ReleaseChannel,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -44,9 +47,11 @@ pub enum Filter {
 pub enum Sort {
     #[default]
     Relevance,
+    Popularity,
     Downloads,
     RecentlyUpdated,
     Newest,
+    Title,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -126,9 +131,22 @@ pub struct SearchRequest {
     pub categories: Option<CategoryFilter>,
     pub game_version: Option<GameVersion>,
     pub loader: Option<Loader>,
+    #[serde(default)]
+    pub license: Option<ExternalKey>,
+    #[serde(default)]
+    pub environment: Option<Environment>,
+    #[serde(default)]
+    pub release_channel: Option<ReleaseChannel>,
     pub sort: Sort,
     pub locale: Option<ExternalKey>,
     pub page: PageRequest,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Environment {
+    Client,
+    Server,
 }
 
 impl SearchRequest {
@@ -148,6 +166,11 @@ impl SearchRequest {
             category_mode.map(|(mode, _)| mode),
             self.game_version.as_ref().map(|_| Filter::GameVersion),
             self.loader.as_ref().map(|_| Filter::Loader),
+            self.license.as_ref().map(|_| Filter::License),
+            self.environment.map(|_| Filter::Environment),
+            self.release_channel
+                .as_ref()
+                .map(|_| Filter::ReleaseChannel),
         ];
         if !capabilities.operations.contains(&Operation::Search)
             || !capabilities.search_sorts.contains(&self.sort)

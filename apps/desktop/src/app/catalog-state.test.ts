@@ -1,12 +1,24 @@
 import { describe, expect, it } from "vitest";
 import { parseUpdate } from "../shared/ipc/catalog";
-import { applyUpdate, pendingSearch } from "./catalog-state";
+import {
+  applyUpdate,
+  pageToRequest,
+  pendingPage,
+  pendingSearch,
+} from "./catalog-state";
 
-function ready(id: string, source: "modrinth" | "curseforge") {
+function ready(
+  id: string,
+  source: "modrinth" | "curseforge",
+  page = 1,
+  next = "more",
+) {
   return parseUpdate({
     request_id: id,
     source,
     status: "ready",
+    page,
+    next,
     projects: [
       {
         id: { source, id: source === "modrinth" ? "1" : 1 },
@@ -38,6 +50,7 @@ describe("catalog results", () => {
       applyUpdate(current, {
         request_id: "B",
         source: "modrinth",
+        page: 1,
         outcome: {
           status: "error",
           error: {
@@ -53,15 +66,22 @@ describe("catalog results", () => {
     const partial = applyUpdate(current, {
       request_id: "C",
       source: "curseforge",
+      page: 1,
       outcome: { status: "unavailable" },
     });
     expect(partial.statuses.modrinth?.status).toBe("loading");
     const empty = applyUpdate(partial, {
       request_id: "C",
       source: "modrinth",
-      outcome: { status: "ready", projects: [] },
+      page: 1,
+      outcome: { status: "ready", projects: [], next: "end" },
     });
-    expect(empty.statuses.modrinth).toEqual({ status: "ready", projects: [] });
+    expect(empty.statuses.modrinth).toEqual({
+      status: "ready",
+      projects: [],
+      next: "end",
+      page: 1,
+    });
     expect(empty.cards).toEqual([]);
   });
 
@@ -70,6 +90,8 @@ describe("catalog results", () => {
       parseUpdate({
         request_id: "C",
         source: "modrinth",
+        page: 1,
+        next: "end",
         status: "ready",
         projects: [
           {
@@ -80,5 +102,21 @@ describe("catalog results", () => {
         ],
       }),
     ).toBeUndefined();
+  });
+
+  it("keeps other sources and cards while loading another page", () => {
+    const first = applyUpdate(
+      pendingSearch("A", ["modrinth", "curseforge"]),
+      ready("A", "modrinth"),
+    );
+    const second = pendingPage(first, "modrinth", 2);
+    expect(second.cards).toBe(first.cards);
+    expect(second.statuses.curseforge).toBe(first.statuses.curseforge);
+    expect(pendingPage(second, "modrinth", 2)).toBe(second);
+    expect(applyUpdate(second, ready("A", "modrinth", 1))).toBe(second);
+    expect(applyUpdate(second, ready("B", "modrinth", 2))).toBe(second);
+    const ended = applyUpdate(second, ready("A", "modrinth", 2, "end"));
+    expect(ended.cards[0]).toBe(first.cards[0]);
+    expect(pageToRequest(ended.statuses.modrinth)).toBeUndefined();
   });
 });

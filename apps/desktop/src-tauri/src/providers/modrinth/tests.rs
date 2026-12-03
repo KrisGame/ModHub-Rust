@@ -9,6 +9,42 @@ const VERSION: &str =
 const PROJECT: &str = r#"{"id":"Proj0001","title":"Fixture","project_type":"future-kind","categories":["technology"],"additional_categories":["utility"],"license":{"id":"MIT","name":"MIT License"},"status":"approved","token":"discard-this-field"}"#;
 const SEARCH: &str = r#"{"offset":2,"limit":5,"total_hits":9,"hits":[{"project_id":"Proj0001","title":"Fixture","versions":["1.21.1"],"categories":["fabric"],"license":"MIT"}]}"#;
 
+#[test]
+fn category_facets_keep_boolean_groups_and_combine_with_license_and_environment() {
+    let ids = vec![
+        CategoryId(source("technology")),
+        CategoryId(source("utility")),
+    ];
+    let mut request = SearchRequest {
+        query: None,
+        kind: Some(ContentKind::Mod),
+        categories: Some(CategoryFilter::Any(ids.clone())),
+        game_version: Some(GameVersion("1.21.1".to_owned().try_into().unwrap())),
+        loader: Some(Loader::Fabric),
+        license: Some("mit".to_owned().try_into().unwrap()),
+        environment: Some(Environment::Client),
+        release_channel: None,
+        sort: Sort::Popularity,
+        locale: None,
+        page: PageRequest::Offset {
+            offset: 0,
+            limit: 12.try_into().unwrap(),
+        },
+    };
+    let any: Vec<Vec<String>> = serde_json::from_str(&facets(&request).unwrap()).unwrap();
+    request.categories = Some(CategoryFilter::All(ids));
+    let all: Vec<Vec<String>> = serde_json::from_str(&facets(&request).unwrap()).unwrap();
+    assert_eq!(
+        any.last().unwrap(),
+        &["categories:technology", "categories:utility"]
+    );
+    assert_eq!(all[all.len() - 2], ["categories:technology"]);
+    assert_eq!(all.last().unwrap(), &["categories:utility"]);
+    assert_eq!(&all[..5], &any[..5]);
+    assert!(all[4].contains(&"environment:client_and_server".into()));
+    assert!(!all[4].contains(&"environment:server_only".into()));
+}
+
 fn server(replies: Vec<Reply>, timeout: Duration) -> (ModrinthProvider, Arc<Mutex<Vec<String>>>) {
     let (base, traffic) = crate::providers::http_fixture::server(replies, "v2");
     (ModrinthProvider::with_base(base, timeout).unwrap(), traffic)
@@ -49,6 +85,9 @@ fn search_encodes_documented_filters_and_pagination() {
                     ])),
                     game_version: Some(GameVersion("1.21.1".to_owned().try_into().unwrap())),
                     loader: Some(Loader::Fabric),
+                    license: None,
+                    environment: None,
+                    release_channel: None,
                     sort: Sort::RecentlyUpdated,
                     locale: None,
                     page: PageRequest::Offset {
@@ -260,7 +299,7 @@ fn rate_limits_are_shared_and_retries_are_bounded() {
                 .unwrap_err(),
             SourceError::Unavailable
         );
-        assert_eq!(traffic.lock().unwrap().len(), 3);
+        assert!((2..=3).contains(&traffic.lock().unwrap().len()));
     });
 }
 

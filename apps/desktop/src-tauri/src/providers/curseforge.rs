@@ -68,18 +68,22 @@ impl CurseForgeProvider {
                     ContentKind::ResourcePack,
                     ContentKind::ShaderPack,
                     ContentKind::DataPack,
+                    ContentKind::World,
                 ],
                 search_filters: vec![
                     Filter::ContentKind,
                     Filter::CategoryAny,
                     Filter::GameVersion,
                     Filter::Loader,
+                    Filter::ReleaseChannel,
                 ],
                 search_sorts: vec![
                     Sort::Relevance,
+                    Sort::Popularity,
                     Sort::Downloads,
                     Sort::RecentlyUpdated,
                     Sort::Newest,
+                    Sort::Title,
                 ],
                 search_pagination: Pagination::Offset {
                     max_offset: Some(SEARCH_WINDOW - 1),
@@ -261,7 +265,7 @@ impl ContentProvider for CurseForgeProvider {
                 };
                 query.push(("modLoaderType", id.to_string()));
             }
-            if let Some(version) = request.game_version {
+            if let Some(version) = &request.game_version {
                 query.push(("gameVersion", version.0.as_str().into()));
             }
             if let Some(CategoryFilter::Any(categories)) = request.categories {
@@ -270,17 +274,28 @@ impl ContentProvider for CurseForgeProvider {
                 if categories.len() != 1 {
                     return Err(SourceError::Unsupported(Operation::Search));
                 }
-                query.push(("categoryId", numeric(&categories[0].0)?.to_string()));
+                let id = numeric(&categories[0].0)?;
+                query.push(("categoryId", id.to_string()));
             }
             let sort = match request.sort {
                 Sort::Relevance => None,
+                Sort::Popularity => Some("2"),
                 Sort::Downloads => Some("6"),
                 Sort::RecentlyUpdated => Some("3"),
                 Sort::Newest => Some("11"),
+                Sort::Title => Some("4"),
             };
             if let Some(sort) = sort {
                 query.push(("sortField", sort.into()));
-                query.push(("sortOrder", "desc".into()));
+                query.push((
+                    "sortOrder",
+                    if request.sort == Sort::Title {
+                        "asc"
+                    } else {
+                        "desc"
+                    }
+                    .into(),
+                ));
             }
             let mut classes = if request.kind.is_some() {
                 self.category_dtos(true, &cancel).await?
@@ -301,9 +316,21 @@ impl ContentProvider for CurseForgeProvider {
             if classes.is_empty() && page.data.iter().any(dto::ProjectDto::needs_class_lookup) {
                 classes = self.category_dtos(true, &cancel).await?;
             }
-            page.normalize(index, size, SEARCH_WINDOW, |project| {
+            let mut page = page.normalize(index, size, SEARCH_WINDOW, |project| {
                 project.normalize(&classes)
-            })
+            })?;
+            if let Some(channel) = request.release_channel {
+                page.items.retain(|project| {
+                    dto::matches_release(
+                        project,
+                        &channel,
+                        request.game_version.as_ref(),
+                        request.loader.as_ref(),
+                    )
+                });
+                page.total = None;
+            }
+            Ok(page)
         })
     }
 

@@ -53,9 +53,12 @@ impl ModrinthProvider {
                     Filter::CategoryAll,
                     Filter::GameVersion,
                     Filter::Loader,
+                    Filter::License,
+                    Filter::Environment,
                 ],
                 search_sorts: vec![
                     Sort::Relevance,
+                    Sort::Popularity,
                     Sort::Downloads,
                     Sort::RecentlyUpdated,
                     Sort::Newest,
@@ -119,6 +122,34 @@ fn facets(request: &SearchRequest) -> Result<String, SourceError> {
     if let Some(loader) = &request.loader {
         groups.push(vec![facet("categories", dto::loader_name(loader))?]);
     }
+    if let Some(license) = &request.license {
+        groups.push(vec![facet("license", license.as_str())?]);
+    }
+    if let Some(environment) = request.environment {
+        let side_only = match environment {
+            Environment::Client => [
+                "client_only",
+                "client_only_server_optional",
+                "singleplayer_only",
+            ],
+            Environment::Server => [
+                "server_only",
+                "server_only_client_optional",
+                "dedicated_server_only",
+            ],
+        };
+        groups.push(
+            side_only
+                .into_iter()
+                .chain([
+                    "client_and_server",
+                    "client_or_server",
+                    "client_or_server_prefers_both",
+                ])
+                .map(|value| format!("environment:{value}"))
+                .collect(),
+        );
+    }
     if let Some(categories) = &request.categories {
         let (any, ids) = match categories {
             CategoryFilter::Any(ids) => (true, ids),
@@ -163,9 +194,11 @@ impl ContentProvider for ModrinthProvider {
             };
             let index = match request.sort {
                 Sort::Relevance => "relevance",
+                Sort::Popularity => "follows",
                 Sort::Downloads => "downloads",
                 Sort::RecentlyUpdated => "updated",
                 Sort::Newest => "newest",
+                Sort::Title => return Err(SourceError::Unsupported(Operation::Search)),
             };
             let mut query = vec![
                 ("offset", offset.to_string()),

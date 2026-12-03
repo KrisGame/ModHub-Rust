@@ -18,6 +18,9 @@ async fn verify(
                 categories: None,
                 game_version: None,
                 loader: None,
+                license: None,
+                environment: None,
+                release_channel: None,
                 sort: Sort::Relevance,
                 locale: None,
                 page: PageRequest::Offset {

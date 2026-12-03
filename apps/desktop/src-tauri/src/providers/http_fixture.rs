@@ -30,6 +30,7 @@ pub(super) fn server(replies: Vec<Reply>, prefix: &str) -> (Url, Arc<Mutex<Vec<S
                 }
                 match listener.accept() {
                     Ok((mut socket, _)) => {
+                        socket.set_nodelay(true).unwrap();
                         socket
                             .set_read_timeout(Some(Duration::from_secs(1)))
                             .unwrap();
@@ -92,7 +93,6 @@ pub(super) fn server(replies: Vec<Reply>, prefix: &str) -> (Url, Arc<Mutex<Vec<S
 #[test]
 fn incomplete_connection_does_not_consume_a_reply() {
     use std::net::TcpStream;
-
     let (base, traffic) = server(vec![reply(200, "", "42")], "v2");
     let address = base.socket_addrs(|| None).unwrap()[0];
     let mut abandoned = TcpStream::connect(address).unwrap();

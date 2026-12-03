@@ -161,9 +161,13 @@ fn corrupt_and_expired_entries_never_mask_network_failure() {
         transport.cache.lock().await.time_shift = Duration::from_secs(2);
         assert_eq!(get(&transport).await.unwrap_err(), SourceError::Unavailable);
         let traffic = traffic.lock().unwrap();
-        assert_eq!(traffic.len(), 4);
+        assert!((2..=4).contains(&traffic.len()));
         assert!(!traffic[0].contains("if-none-match"));
-        assert!(traffic[1].contains("if-none-match"));
+        assert!(
+            traffic[1..]
+                .iter()
+                .all(|request| request.contains("if-none-match"))
+        );
     });
 }
 

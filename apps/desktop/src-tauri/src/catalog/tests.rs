@@ -1,13 +1,14 @@
 use super::*;
 use modhub::providers::{
-    Capabilities, Category, Continuation, Dependency, File, FileHash, FileId, Operation, Page,
-    Project, ProviderFuture, Version, VersionId,
+    Capabilities, Category, Continuation, Dependency, Distribution, File, FileHash, FileId,
+    Operation, Page, Pagination, Project, ProviderFuture, SearchRequest, Sort, Version, VersionId,
 };
 use serde_json::json;
 use tokio::sync::mpsc;
 
 struct Fixture {
     source: Source,
+    capabilities: Capabilities,
     plan: Box<dyn Fn(SearchRequest) -> ProviderFuture<'static, Page<Project>> + Send + Sync>,
 }
 
@@ -24,7 +25,7 @@ impl ContentProvider for Fixture {
         self.source
     }
     fn capabilities(&self) -> &Capabilities {
-        unreachable!()
+        &self.capabilities
     }
     fn search(
         &self,
@@ -60,6 +61,19 @@ fn fixture(
         source,
         Ok(Arc::new(Fixture {
             source,
+            capabilities: Capabilities {
+                operations: vec![Operation::Search],
+                content_kinds: vec![],
+                search_filters: vec![],
+                search_sorts: vec![Sort::Relevance],
+                search_pagination: Pagination::Offset {
+                    max_offset: None,
+                    max_limit: LIMIT,
+                },
+                version_pagination: Pagination::Unpaged,
+                dependent_pagination: Pagination::Unpaged,
+                distribution: Distribution::LocalOnly,
+            },
             plan: Box::new(plan),
         })),
     )
@@ -73,6 +87,152 @@ fn page(items: Vec<Project>) -> Page<Project> {
     }
 }
 
+fn project(id: &str, downloads: Option<u32>) -> Project {
+    serde_json::from_value(json!({
+        "id": {"source": "modrinth", "id": id},
+        "title": id,
+        "provenance": {"source_metadata": {"downloads": downloads}}
+    }))
+    .unwrap()
+}
+
+#[test]
+fn normalizes_combinations_and_reports_provider_limits() {
+    let modrinth = ModrinthProvider::new().unwrap();
+    for mode in ["all", "any"] {
+        let filters: Filters = serde_json::from_value(json!({
+            "kind":"mod", "loader":"neo_forge", "gameVersion":"1.21.1", "license":"mit",
+            "environment":"client", "sort":"popularity",
+            "categories":{"mode":mode,"ids":[{"source":"modrinth","id":"utility"},{"source":"modrinth","id":"technology"}]}
+        })).unwrap();
+        let request = filters
+            .request(Source::Modrinth, modrinth.capabilities(), "")
+            .unwrap();
+        assert_eq!(request.query, None);
+        assert_eq!(request.sort, Sort::Popularity);
+        assert_eq!(
+            serde_json::to_value(request.categories).unwrap()["mode"],
+            mode
+        );
+        assert!(
+            request.loader.is_some() && request.kind.is_some() && request.game_version.is_some()
+        );
+        assert!(request.license.is_some() && request.environment.is_some());
+        assert!(matches!(
+            filters.request(Source::Curseforge, modrinth.capabilities(), ""),
+            Err(SourceError::Unsupported(_))
+        ));
+    }
+    let filters: Filters = serde_json::from_value(json!({"loader":"fabric"})).unwrap();
+    assert!(matches!(
+        filters.request(Source::Curseforge, modrinth.capabilities(), ""),
+        Err(SourceError::Unsupported(_))
+    ));
+}
+
+#[test]
+fn sorts_known_values_then_missing_with_provider_id_ties_and_skips_duplicates() {
+    let mut seen = HashSet::new();
+    let next = PageRequest::Offset {
+        offset: 4,
+        limit: LIMIT,
+    };
+    let response = Page {
+        items: vec![
+            project("c", Some(5)),
+            project("missing", None),
+            project("a", Some(5)),
+            project("a", Some(5)),
+        ],
+        total: Some(5),
+        continuation: Continuation::Next { page: next.clone() },
+    };
+    let (cards, status, _) = collect_page(
+        response,
+        Source::Modrinth,
+        CatalogSort::Downloads,
+        &mut seen,
+        &[],
+        1,
+    );
+    assert_eq!(
+        cards
+            .iter()
+            .map(|card| card.title.as_str())
+            .collect::<Vec<_>>(),
+        ["a", "c", "missing"]
+    );
+    assert!(status == PageState::More);
+    let (cards, status, _) = collect_page(
+        page(vec![project("a", Some(5)), project("b", Some(2))]),
+        Source::Modrinth,
+        CatalogSort::Downloads,
+        &mut seen,
+        &[next],
+        2,
+    );
+    assert_eq!(cards[0].title, "b");
+    assert_eq!(cards.len(), 1);
+    assert!(status == PageState::End);
+}
+
+#[test]
+fn pages_progress_independently_and_replacement_cancels_page_in_flight() {
+    tauri::async_runtime::block_on(async {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let started = Arc::new(Notify::new());
+            let dropped = Arc::new(Notify::new());
+            let catalog = Catalog::with_providers([
+                fixture(Source::Modrinth, {
+                    let started = started.clone();
+                    let dropped = dropped.clone();
+                    move |request| {
+                        let (started, dropped) = (started.clone(), dropped.clone());
+                        Box::pin(async move {
+                            let PageRequest::Offset { offset, limit } = request.page else {
+                                unreachable!()
+                            };
+                            if offset > 0 {
+                                let _completion = Completion(dropped);
+                                started.notify_one();
+                                std::future::pending::<()>().await;
+                            }
+                            Ok(Page {
+                                items: vec![project("a", None)],
+                                total: Some(2),
+                                continuation: Continuation::Next {
+                                    page: PageRequest::Offset { offset: 1, limit },
+                                },
+                            })
+                        })
+                    }
+                }),
+                fixture(Source::Local, |_| Box::pin(async { Ok(page(vec![])) })),
+                (Source::Curseforge, Err(SourceError::Disabled)),
+            ]);
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            let id = start(&catalog, "old", &tx);
+            for _ in 0..3 {
+                assert_eq!(rx.recv().await.unwrap().page, 1);
+            }
+            assert!(!catalog.next(id, Source::Local, 2));
+            assert!(!catalog.next(id, Source::Modrinth, 3));
+            assert!(catalog.next(id, Source::Modrinth, 2));
+            assert!(!catalog.next(id, Source::Modrinth, 2));
+            started.notified().await;
+            let latest = start(&catalog, "new", &tx);
+            dropped.notified().await;
+            assert!(!catalog.next(id, Source::Modrinth, 2));
+            for _ in 0..3 {
+                assert_eq!(rx.recv().await.unwrap().request_id, latest);
+            }
+            catalog.shutdown().await;
+        })
+        .await
+        .unwrap();
+    });
+}
+
 fn start(catalog: &Catalog, text: &str, tx: &mpsc::UnboundedSender<Update>) -> Uuid {
     let request_id = Uuid::new_v4();
     let tx = tx.clone();
@@ -82,6 +242,7 @@ fn start(catalog: &Catalog, text: &str, tx: &mpsc::UnboundedSender<Update>) -> U
                 request_id,
                 query: text.into(),
                 sources: vec![Source::Modrinth, Source::Curseforge, Source::Local],
+                filters: Filters::default(),
             },
             Box::new(move |update| tx.send(update).is_ok()),
         )
@@ -127,7 +288,7 @@ fn partial_results_arrive_while_slow_source_waits_and_its_failure_is_isolated() 
                 assert_eq!(update.request_id, id);
                 first.insert(update.source);
                 match update.outcome {
-                    Outcome::Ready { projects } => assert_eq!(projects[0].title, "Project"),
+                    Outcome::Ready { projects, .. } => assert_eq!(projects[0].title, "Project"),
                     Outcome::Unavailable => assert_eq!(update.source, Source::Curseforge),
                     Outcome::Error { .. } => panic!("unexpected source failure"),
                 }
@@ -189,7 +350,7 @@ fn replacement_and_shutdown_drop_in_flight_work_without_publishing_old_results()
                 assert_eq!(update.request_id, latest);
                 if update.source == Source::Modrinth {
                     assert!(
-                        matches!(update.outcome, Outcome::Ready { projects } if projects.is_empty())
+                        matches!(update.outcome, Outcome::Ready { projects, .. } if projects.is_empty())
                     );
                 }
             }

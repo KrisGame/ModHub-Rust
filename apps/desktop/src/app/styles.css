@@ -117,7 +117,9 @@ dl {
   gap: 0.65rem;
 }
 
-.catalog > input {
+.catalog > input,
+.catalog-filters input,
+.catalog-filters select {
   width: 100%;
   padding: 0.5rem 0.7rem;
   border: 1px solid var(--border);
@@ -127,6 +129,7 @@ dl {
   font: inherit;
 }
 
+.catalog-filters,
 .catalog-sources {
   display: flex;
   flex-wrap: wrap;
@@ -135,6 +138,33 @@ dl {
   padding: 0.25rem 0.65rem 0.5rem;
   border: 1px solid var(--border);
   border-radius: 0.35rem;
+}
+
+.catalog-filters {
+  display: grid;
+  min-inline-size: 0;
+  gap: 0.5rem;
+}
+
+.catalog-filter-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+  gap: 0.5rem;
+}
+
+.catalog-filter-grid label,
+.catalog-taxonomy label {
+  display: grid;
+  min-width: 0;
+}
+
+.catalog-filters p {
+  margin: 0;
+  color: var(--muted);
+}
+
+.catalog-filters button {
+  justify-self: start;
 }
 
 .catalog-statuses,

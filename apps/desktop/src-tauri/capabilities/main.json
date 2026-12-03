@@ -10,6 +10,8 @@
     "allow-get-job",
     "allow-cancel-job",
     "allow-start-catalog-search",
+    "allow-next-catalog-page",
+    "allow-list-catalog-categories",
     "allow-cancel-catalog-search",
     "core:event:allow-listen",
     "core:event:allow-unlisten"

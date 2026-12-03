@@ -7,6 +7,38 @@ use super::*;
 
 type Metadata = BTreeMap<String, Value>;
 
+pub(super) fn matches_release(
+    project: &Project,
+    channel: &ReleaseChannel,
+    version: Option<&GameVersion>,
+    loader: Option<&Loader>,
+) -> bool {
+    let release = match channel {
+        ReleaseChannel::Release => 1,
+        ReleaseChannel::Beta => 2,
+        ReleaseChannel::Alpha => 3,
+        ReleaseChannel::Other(_) => return false,
+    };
+    let loader = match loader {
+        None => None,
+        Some(Loader::Forge) => Some(1),
+        Some(Loader::Fabric) => Some(4),
+        Some(Loader::Quilt) => Some(5),
+        Some(Loader::NeoForge) => Some(6),
+        Some(Loader::Other(_)) => return false,
+    };
+    ["latestFilesIndexes", "latestEarlyAccessFilesIndexes"]
+        .into_iter()
+        .filter_map(|field| project.provenance.source_metadata.get(field)?.as_array())
+        .flatten()
+        .any(|entry| {
+            entry["releaseType"].as_u64() == Some(release)
+                && version
+                    .is_none_or(|version| entry["gameVersion"].as_str() == Some(version.0.as_str()))
+                && loader.is_none_or(|loader| entry["modLoader"].as_u64() == Some(loader))
+        })
+}
+
 #[derive(Deserialize)]
 pub(super) struct Response<T> {
     pub(super) data: T,
@@ -228,6 +260,7 @@ impl ProjectDto {
                 "status",
                 "primaryCategoryId",
                 "downloadCount",
+                "gamePopularityRank",
                 "thumbsUpCount",
                 "dateCreated",
                 "dateModified",

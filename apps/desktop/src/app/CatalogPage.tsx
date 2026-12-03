@@ -2,47 +2,74 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslate } from "../shared/i18n/LocaleProvider";
 import {
   cancelCatalogSearch,
+  nextCatalogPage,
   sources,
   startCatalogSearch,
 } from "../shared/ipc/catalog";
-import type { Source } from "../shared/ipc/catalog";
+import type { Filters, Source } from "../shared/ipc/catalog";
+import { normalizeIpcError } from "../shared/ipc/app-error";
 import { ErrorState } from "../shared/ui/RequestStatus";
-import { applyUpdate, pendingSearch } from "./catalog-state";
+import {
+  applyUpdate,
+  pageToRequest,
+  pendingPage,
+  pendingSearch,
+} from "./catalog-state";
 import type { SearchState } from "./catalog-state";
-
-const sourceNames = {
-  modrinth: "Modrinth",
-  curseforge: "CurseForge",
-  local: "catalogLocal",
-} as const;
+import { CatalogFilters, sourceName } from "./CatalogFilters";
 
 export function CatalogPage() {
   const t = useTranslate();
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<Source[]>([...sources]);
-  const [attempt, setAttempt] = useState(0);
+  const [filters, setFilters] = useState<Filters>({});
   const [state, setState] = useState<SearchState>();
   const active = useRef<string>(undefined);
+  const pageCalls = useRef(new Map<Source, number>());
+  const constrained = Boolean(
+    filters.kind ||
+    filters.gameVersion?.trim() ||
+    filters.loader ||
+    filters.categories ||
+    filters.license?.trim() ||
+    filters.environment ||
+    filters.releaseChannel,
+  );
+  const canSearch = Boolean((query.trim() || constrained) && selected.length);
 
   function invalidate() {
     const id = active.current;
     active.current = undefined;
+    pageCalls.current.clear();
     if (id) void cancelCatalogSearch(id);
     setState(undefined);
   }
 
   useEffect(() => {
     const text = query.trim();
-    if (!text || selected.length === 0) return;
+    if (!canSearch) return;
+    const searchFilters = {
+      ...filters,
+      gameVersion: filters.gameVersion?.trim() || undefined,
+      license: filters.license?.trim().toLowerCase() || undefined,
+    };
     const id = crypto.randomUUID();
     active.current = id;
     const timer = window.setTimeout(() => {
       if (active.current !== id) return;
       setState(pendingSearch(id, selected));
       void startCatalogSearch(
-        { requestId: id, query: text, sources: selected },
-        (update) =>
-          setState((current) => current && applyUpdate(current, update)),
+        {
+          requestId: id,
+          query: text,
+          sources: selected,
+          filters: searchFilters,
+        },
+        (update) => {
+          if (pageCalls.current.get(update.source) === update.page)
+            pageCalls.current.delete(update.source);
+          setState((current) => current && applyUpdate(current, update));
+        },
         () => active.current === id,
       ).then((error) => {
         if (!error || active.current !== id) return;
@@ -53,6 +80,7 @@ export function CatalogPage() {
               applyUpdate(result, {
                 request_id: id,
                 source,
+                page: 1,
                 outcome: { status: "error", error },
               }),
             current,
@@ -67,14 +95,42 @@ export function CatalogPage() {
         void cancelCatalogSearch(id);
       }
     };
-  }, [query, selected, attempt]);
+  }, [query, selected, filters, canSearch]);
 
-  const sourceName = (source: Source) =>
-    source === "local" ? t(sourceNames.local) : sourceNames[source];
-  const retry = () => {
+  function changeFilters(next: Filters) {
     invalidate();
-    setAttempt((previous) => previous + 1);
-  };
+    setFilters(next);
+  }
+
+  function loadPage(source: Source, page: number) {
+    const requestId = active.current;
+    if (!state || requestId !== state.id || pageCalls.current.has(source))
+      return;
+    pageCalls.current.set(source, page);
+    setState((current) => current && pendingPage(current, source, page));
+    void nextCatalogPage(requestId, source, page).then((result) => {
+      if (
+        result === true ||
+        active.current !== requestId ||
+        pageCalls.current.get(source) !== page
+      )
+        return;
+      pageCalls.current.delete(source);
+      setState(
+        (current) =>
+          current &&
+          applyUpdate(current, {
+            request_id: requestId,
+            source,
+            page,
+            outcome: {
+              status: "error",
+              error: result || normalizeIpcError(undefined),
+            },
+          }),
+      );
+    });
+  }
 
   return (
     <section className="catalog">
@@ -99,6 +155,14 @@ export function CatalogPage() {
               onChange={(event) => {
                 invalidate();
                 const checked = event.target.checked;
+                if (
+                  !checked &&
+                  filters.categories?.ids.some(
+                    (entry) => entry.source === source,
+                  )
+                ) {
+                  setFilters({ ...filters, categories: undefined });
+                }
                 setSelected((current) =>
                   checked
                     ? [...current, source]
@@ -106,32 +170,75 @@ export function CatalogPage() {
                 );
               }}
             />
-            {sourceName(source)}
+            {sourceName(source, t)}
           </label>
         ))}
       </fieldset>
+      <CatalogFilters
+        filters={filters}
+        selected={selected}
+        onChange={changeFilters}
+      />
       {selected.length === 0 && <p role="status">{t("catalogChooseSource")}</p>}
-      {query.trim() && selected.length > 0 && (
+      {canSearch && (
         <ul className="catalog-statuses" aria-live="polite">
           {selected.map((source) => {
             const outcome = state?.statuses[source];
+            const page = pageToRequest(outcome);
+            const hasCards = state?.cards.some(
+              (card) => card.id.source === source,
+            );
             return (
               <li key={source}>
-                <strong>{sourceName(source)}</strong>
+                <strong>{sourceName(source, t)}</strong>
                 {outcome?.status === "error" ? (
-                  <ErrorState error={outcome.error} onRetry={retry} />
+                  <ErrorState
+                    error={outcome.error}
+                    onRetry={
+                      page === undefined
+                        ? undefined
+                        : () => loadPage(source, page)
+                    }
+                  />
                 ) : (
                   <span>
                     {outcome?.status === "unavailable"
                       ? t("catalogUnavailable")
                       : outcome?.status === "ready"
                         ? t(
-                            outcome.projects.length
+                            hasCards
                               ? "catalogReady"
-                              : "catalogEmpty",
+                              : outcome.next === "more"
+                                ? "catalogPageEmpty"
+                                : constrained
+                                  ? "catalogFilteredEmpty"
+                                  : "catalogEmpty",
                           )
                         : t("catalogLoading")}
                   </span>
+                )}
+                {outcome?.status === "ready" && outcome.next !== "more" && (
+                  <span>
+                    {t(
+                      outcome.next === "end"
+                        ? "catalogEnd"
+                        : outcome.next === "limited"
+                          ? "catalogLimited"
+                          : "catalogUnknown",
+                    )}
+                  </span>
+                )}
+                {((outcome?.status === "ready" && outcome.next === "more") ||
+                  (outcome?.status === "loading" && outcome.page > 1)) && (
+                  <button
+                    type="button"
+                    aria-disabled={page === undefined}
+                    onClick={() => {
+                      if (page !== undefined) loadPage(source, page);
+                    }}
+                  >
+                    {t("catalogMore")}
+                  </button>
                 )}
               </li>
             );
@@ -142,7 +249,7 @@ export function CatalogPage() {
         {state?.cards.map((card) => (
           <li className="info-panel catalog-card" key={JSON.stringify(card.id)}>
             <h2 title={card.title}>{card.title}</h2>
-            <span>{sourceName(card.id.source)}</span>
+            <span>{sourceName(card.id.source, t)}</span>
             <p title={card.summary ?? undefined}>{card.summary}</p>
           </li>
         ))}

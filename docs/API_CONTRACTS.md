@@ -68,7 +68,11 @@ Rust возвращает `INVALID_REQUEST` и `error.invalid_request` для л
 
 | Команда | Аргументы | Результат |
 |---|---|---|
-| `start_catalog_search` | `{ query: { requestId, query, sources }, channel }` | Подтверждение постановки и частичные результаты по каналу Tauri |
+| `start_catalog_search` | `{ query: { requestId, query, sources, filters? }, channel }` | Подтверждение постановки и частичные результаты по каналу Tauri |
 | `cancel_catalog_search` | `{ requestId }` | Идемпотентная отмена текущего запроса по UUID |
+| `next_catalog_page` | `{ requestId, source, page }` | `true` при постановке следующей страницы или повтора отказавшей страницы. `false` для устаревшей, уже ожидающей или недоступной страницы |
+| `list_catalog_categories` | `{ source }` | До 1024 категорий с `{ id: { source, id }, name }` |
 
-Доступ имеет локальный WebView окна `main`. Запрос содержит UUID v4, непустой текст до 512 байт и уникальные источники `modrinth`, `curseforge`, `local`. Событие содержит `request_id`, `source` и `status`. Для `ready` передаётся список `projects` из максимум 12 карточек с `id: { source, id }`, `title` и `summary` (строка или `null`). Пустой список обозначает пустую выдачу. `unavailable` обозначает отключённый или незарегистрированный источник. `error` содержит безопасный `AppError`. React отслеживает загрузку для каждого выбранного источника и отбрасывает обновления старых UUID.
+Доступ имеет локальный WebView окна `main`. Запрос содержит UUID v4, текст до 512 байт и уникальные источники `modrinth`, `curseforge`, `local`. Пустой текст разрешён при активном фильтре. `filters` принимает `kind`, `gameVersion`, `loader`, `license`, `environment`, `releaseChannel`, `sort` и `categories: { mode, ids }`. Категории содержат до восьми уникальных ID с пространством источника и режимом `all` или `any`.
+
+Событие содержит `request_id`, `source`, `page` с отсчётом от 1 и `status`. Для `ready` передаются до 12 карточек с ID источника, названием и кратким описанием и состояние `next` (`more`, `end`, `limited`, `unknown`). Пустая страница может иметь продолжение, например после дедупликации. `unavailable` обозначает отключённый или незарегистрированный источник. `error` содержит безопасный `AppError`. React отбрасывает события старых UUID и номера страницы, отличного от ожидаемого. Курсоры провайдеров остаются в Rust.
