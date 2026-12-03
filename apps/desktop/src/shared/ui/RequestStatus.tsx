@@ -2,6 +2,15 @@ import type { AppError } from "../ipc/app-error";
 
 const messages: Record<AppError["message_key"], string> = {
   "error.invalid_request": "Ядро отклонило запрос.",
+  "error.path_invalid": "Каталог данных приложения недоступен.",
+  "error.storage_unavailable": "Не удалось открыть хранилище.",
+  "error.storage_migration_failed": "Не удалось обновить схему хранилища.",
+  "error.settings_invalid":
+    "Сохранённая тема повреждена. Выберите тему и сохраните её.",
+  "error.settings_read_failed": "Не удалось прочитать настройки.",
+  "error.settings_write_failed": "Не удалось сохранить тему.",
+  "error.invalid_settings_response":
+    "Ядро вернуло настройки в неожиданном формате.",
   "error.ipc_unavailable": "Не удалось связаться с ядром.",
   "error.invalid_app_info": "Ядро вернуло сведения в неожиданном формате.",
   "error.ui_failure": "Не удалось отобразить содержимое.",
@@ -20,7 +29,7 @@ export function ErrorState({
   onRetry,
 }: {
   error: AppError;
-  onRetry: () => void;
+  onRetry?: () => void;
 }) {
   return (
     <div className="request-state">
@@ -30,7 +39,7 @@ export function ErrorState({
           <small>Код для диагностики: {error.correlation_id}</small>
         )}
       </div>
-      {error.retryable && (
+      {error.retryable && onRetry && (
         <button type="button" onClick={onRetry}>
           Повторить
         </button>

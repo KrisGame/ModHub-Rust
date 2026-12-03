@@ -3,6 +3,7 @@
 mod app_info;
 mod app_paths;
 mod error;
+mod settings_ipc;
 mod storage;
 
 use tauri::{Manager, RunEvent};
@@ -12,7 +13,11 @@ use crate::{app_paths::AppPaths, error::AppError, storage::Storage};
 type StorageState = Result<Storage, AppError>;
 
 fn with_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
-    builder.invoke_handler(tauri::generate_handler![app_info::get_app_info])
+    builder.invoke_handler(tauri::generate_handler![
+        app_info::get_app_info,
+        settings_ipc::get_settings,
+        settings_ipc::save_settings
+    ])
 }
 
 fn main() {
@@ -53,21 +58,93 @@ mod tests {
     use tauri::webview::InvokeRequest;
     use tauri::{WebviewUrl, WebviewWindowBuilder};
 
-    fn app_info_request() -> InvokeRequest {
+    fn request(command: &str, body: serde_json::Value) -> InvokeRequest {
         let url = if cfg!(target_os = "windows") {
             "http://tauri.localhost"
         } else {
             "tauri://localhost"
         };
         InvokeRequest {
-            cmd: "get_app_info".into(),
+            cmd: command.into(),
             callback: CallbackFn(0),
             error: CallbackFn(1),
             url: url.parse().unwrap(),
-            body: InvokeBody::Json(serde_json::json!({})),
+            body: InvokeBody::Json(body),
             headers: Default::default(),
             invoke_key: INVOKE_KEY.into(),
         }
+    }
+
+    fn app_info_request() -> InvokeRequest {
+        request("get_app_info", serde_json::json!({}))
+    }
+
+    #[test]
+    fn settings_ipc_validates_payload_and_scope() {
+        use serde_json::json;
+        use tauri::Manager;
+        use tauri::async_runtime::block_on;
+
+        let root = tempfile::tempdir().unwrap();
+        let paths = super::AppPaths::from_root(root.path()).unwrap();
+        let app = super::with_commands(mock_builder())
+            .build(tauri::generate_context!())
+            .unwrap();
+        app.manage::<super::StorageState>(block_on(super::Storage::open(&paths)));
+        let window = |label| {
+            WebviewWindowBuilder::new(&app, label, WebviewUrl::default())
+                .data_directory(root.path().join(label))
+                .build()
+                .unwrap()
+        };
+        let main = window("main");
+        let other = window("other");
+        let read = || request("get_settings", json!({}));
+        let save = || request("save_settings", json!({ "settings": { "theme": "dark" } }));
+        let response = |req| {
+            get_ipc_response(&main, req)
+                .unwrap()
+                .deserialize::<serde_json::Value>()
+                .unwrap()
+        };
+        assert_eq!(response(read()), json!({ "theme": "system" }));
+        for invalid in [
+            request("get_settings", json!({ "key": "opaque-test-value" })),
+            request("save_settings", json!({})),
+            request("save_settings", json!([{ "theme": "dark" }])),
+            request("save_settings", json!({ "settings": ["dark"] })),
+            request("save_settings", json!({ "settings": { "theme": "other" } })),
+            request(
+                "save_settings",
+                json!({ "settings": { "theme": "dark", "unknown": "opaque-test-value" } }),
+            ),
+            request(
+                "save_settings",
+                json!({ "settings": { "theme": "dark" }, "unknown": true }),
+            ),
+        ] {
+            let error = get_ipc_response(&main, invalid).unwrap_err();
+            assert_eq!(error["code"], "INVALID_REQUEST");
+            assert_eq!(error["params"], json!({}));
+            assert!(!error.to_string().contains("opaque-test-value"));
+        }
+        for denied in [read(), save()] {
+            assert!(get_ipc_response(&other, denied).is_err());
+        }
+        for mut denied in [read(), save()] {
+            denied.url = "https://example.invalid".parse().unwrap();
+            assert!(get_ipc_response(&main, denied).is_err());
+        }
+        assert_eq!(response(read()), json!({ "theme": "system" }));
+        assert_eq!(response(save()), json!({ "theme": "dark" }));
+        assert_eq!(response(read()), json!({ "theme": "dark" }));
+        block_on(
+            app.state::<super::StorageState>()
+                .inner()
+                .as_ref()
+                .unwrap()
+                .close(),
+        );
     }
 
     #[test]

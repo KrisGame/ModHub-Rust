@@ -7,6 +7,8 @@ use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
 use crate::app_paths::AppPaths;
 use crate::error::{AppError, ErrorCode};
 
+pub(crate) mod settings;
+
 static MIGRATIONS: Migrator = sqlx::migrate!("./migrations");
 
 pub(crate) struct Storage {
@@ -50,6 +52,10 @@ impl Storage {
 
     pub(crate) async fn close(&self) {
         self.pool.close().await;
+    }
+
+    pub(crate) fn settings(&self) -> settings::SettingsService<'_> {
+        settings::SettingsService::new(&self.pool)
     }
 }
 

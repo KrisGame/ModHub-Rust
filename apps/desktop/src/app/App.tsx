@@ -1,8 +1,12 @@
-import { useRef } from "react";
+import { useRef, useState } from "react";
+import type { AppError } from "../shared/ipc/app-error";
 import { getAppInfo } from "../shared/ipc/app-info";
+import { getSettings, saveSettings } from "../shared/ipc/settings";
+import type { Theme } from "../shared/ipc/settings";
 import { ErrorState, LoadingState } from "../shared/ui/RequestStatus";
 import { useRequest } from "../shared/ui/useRequest";
 import { AppShell } from "./AppShell";
+import { ThemeSettings } from "./ThemeSettings";
 
 function AppInfoPanel({ overview }: { overview: boolean }) {
   const { result, retry } = useRequest(getAppInfo);
@@ -64,9 +68,52 @@ function AppInfoPanel({ overview }: { overview: boolean }) {
 }
 
 export function App() {
+  const { result, retry } = useRequest(getSettings);
+  const [savedTheme, setSavedTheme] = useState<Theme>();
+  const [writeError, setWriteError] = useState<AppError>();
+  const [saving, setSaving] = useState(false);
+  const [saveConfirmed, setSaveConfirmed] = useState(false);
+  const pending = useRef(false);
+  const readError = result && !result.ok ? result.error : undefined;
+  const theme = savedTheme ?? (result?.ok ? result.data.theme : undefined);
+
+  async function saveTheme(theme: Theme) {
+    if (pending.current) return;
+    pending.current = true;
+    setSaving(true);
+    setSaveConfirmed(false);
+    setWriteError(undefined);
+    try {
+      const next = await saveSettings({ theme });
+      if (next.ok) setSavedTheme(next.data.theme);
+      setWriteError(next.ok ? undefined : next.error);
+      setSaveConfirmed(next.ok);
+    } finally {
+      pending.current = false;
+      setSaving(false);
+    }
+  }
+
   return (
-    <AppShell>
-      {(page) => <AppInfoPanel overview={page === "overview"} />}
+    <AppShell theme={theme}>
+      {(page) => {
+        if (page !== "settings")
+          return <AppInfoPanel overview={page === "overview"} />;
+        if (result === null) return <LoadingState label="Читаем настройки…" />;
+        if (readError && readError.code !== "SETTINGS_INVALID") {
+          return <ErrorState error={readError} onRetry={retry} />;
+        }
+        return (
+          <ThemeSettings
+            theme={theme}
+            readError={theme === undefined ? readError : undefined}
+            writeError={writeError}
+            saving={saving}
+            saveConfirmed={saveConfirmed}
+            onSave={saveTheme}
+          />
+        );
+      }}
     </AppShell>
   );
 }

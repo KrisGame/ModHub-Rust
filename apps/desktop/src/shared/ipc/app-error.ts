@@ -1,5 +1,27 @@
 const errorDetails = {
   INVALID_REQUEST: { message_key: "error.invalid_request", retryable: false },
+  PATH_INVALID: { message_key: "error.path_invalid", retryable: false },
+  STORAGE_UNAVAILABLE: {
+    message_key: "error.storage_unavailable",
+    retryable: false,
+  },
+  STORAGE_MIGRATION_FAILED: {
+    message_key: "error.storage_migration_failed",
+    retryable: false,
+  },
+  SETTINGS_INVALID: { message_key: "error.settings_invalid", retryable: false },
+  SETTINGS_READ_FAILED: {
+    message_key: "error.settings_read_failed",
+    retryable: true,
+  },
+  SETTINGS_WRITE_FAILED: {
+    message_key: "error.settings_write_failed",
+    retryable: false,
+  },
+  INVALID_SETTINGS_RESPONSE: {
+    message_key: "error.invalid_settings_response",
+    retryable: false,
+  },
   IPC_UNAVAILABLE: { message_key: "error.ipc_unavailable", retryable: true },
   INVALID_APP_INFO: { message_key: "error.invalid_app_info", retryable: false },
   UI_FAILURE: { message_key: "error.ui_failure", retryable: true },
@@ -35,17 +57,24 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 export function normalizeIpcError(value: unknown): AppError {
+  if (!isRecord(value)) return createAppError("IPC_UNAVAILABLE");
+  const { code } = value;
   if (
-    isRecord(value) &&
-    value.code === "INVALID_REQUEST" &&
-    value.message_key === errorDetails.INVALID_REQUEST.message_key &&
-    value.retryable === false &&
+    (code === "INVALID_REQUEST" ||
+      code === "PATH_INVALID" ||
+      code === "STORAGE_UNAVAILABLE" ||
+      code === "STORAGE_MIGRATION_FAILED" ||
+      code === "SETTINGS_INVALID" ||
+      code === "SETTINGS_READ_FAILED" ||
+      code === "SETTINGS_WRITE_FAILED") &&
+    value.message_key === errorDetails[code].message_key &&
+    value.retryable === errorDetails[code].retryable &&
     isRecord(value.params) &&
     Object.keys(value.params).length === 0 &&
     typeof value.correlation_id === "string" &&
     /^ipc-[1-9][0-9]{0,19}$/.test(value.correlation_id)
   ) {
-    return createAppError("INVALID_REQUEST", value.correlation_id);
+    return createAppError(code, value.correlation_id);
   }
   return createAppError("IPC_UNAVAILABLE");
 }

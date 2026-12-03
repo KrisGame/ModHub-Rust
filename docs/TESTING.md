@@ -24,6 +24,8 @@
 
 Для нативного smoke передай `tauri dev --config` временный JSON с `app.appDirectoriesOverride`, указывающим на изолированный каталог. Профиль WebView2 также должен быть временным. Прогоны перезапуска используют один и тот же тестовый корень SQLite.
 
+Для настроек запускай `cargo test --workspace --locked settings` и `just test-ui`. Rust проверяет defaults, повторное открытие, повреждённый JSON, неизвестные значения, конкурентную запись и сбой commit через отложенный внешний ключ. IPC-тест проверяет форму аргументов и локальный доступ окна `main`. В нативном окне проверь применение темы, её сохранение после перезапуска и сохранение прежней темы при отказе записи.
+
 На E00 используй `cargo fmt --all -- --check`, `cargo check --workspace --locked` и `cargo clippy --workspace --all-targets --locked -- -D warnings`. Platform features выбирай по целевому раннеру. Новые группы lint требуют обоснования. `cargo test --workspace --locked` доступен для обычного запуска. В CI используй Nextest и отдельный `cargo test --workspace --locked --doc` для doctests. Для Nextest на ноутбуке передавай `--test-threads 2` через команду или его профиль. [Cargo](https://doc.rust-lang.org/cargo/commands/cargo-test.html), [Nextest](https://nexte.st/docs/running/).
 
 ### Frontend

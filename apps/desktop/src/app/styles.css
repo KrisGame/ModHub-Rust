@@ -1,28 +1,23 @@
 :root {
-  color-scheme: dark;
+  color-scheme: light dark;
   font-family: system-ui, sans-serif;
-  --canvas: #10161c;
-  --surface: #19232d;
-  --border: #354450;
-  --text: #ebf1f5;
-  --muted: #a7b6c3;
-  --accent: #80dfbc;
-  --control: #263d4c;
+  --canvas: light-dark(#f5f8fa, #10161c);
+  --surface: light-dark(#fff, #19232d);
+  --border: light-dark(#aebdc8, #354450);
+  --text: light-dark(#172632, #ebf1f5);
+  --muted: light-dark(#465e6d, #a7b6c3);
+  --accent: light-dark(#146748, #80dfbc);
+  --control: light-dark(#e2eef2, #263d4c);
   color: var(--text);
   background: var(--canvas);
 }
 
-@media (prefers-color-scheme: light) {
-  :root {
-    color-scheme: light;
-    --canvas: #f5f8fa;
-    --surface: #fff;
-    --border: #aebdc8;
-    --text: #172632;
-    --muted: #465e6d;
-    --accent: #146748;
-    --control: #e2eef2;
-  }
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
 }
 
 * {
@@ -151,4 +146,23 @@ button {
 :focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 3px;
+}
+
+.theme-form {
+  display: grid;
+  justify-items: start;
+  gap: 0.5rem;
+}
+
+.theme-form select {
+  padding: 0.4rem 0.6rem;
+  border: 1px solid var(--border);
+  border-radius: 0.35rem;
+  background: var(--control);
+  color: inherit;
+  font: inherit;
+}
+
+.theme-form p:empty {
+  display: none;
 }

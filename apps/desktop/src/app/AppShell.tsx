@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { ErrorBoundary } from "../shared/ui/ErrorBoundary";
+import type { Theme } from "../shared/ipc/settings";
 
 const pages = [
   { id: "overview", title: "Обзор" },
   { id: "about", title: "О приложении" },
+  { id: "settings", title: "Настройки" },
 ] as const;
 
 type Page = (typeof pages)[number];
@@ -17,12 +19,22 @@ function currentPage(): Page {
 
 export function AppShell({
   children,
+  theme,
 }: {
   children: (page: Page["id"]) => ReactNode;
+  theme: Theme | undefined;
 }) {
   const [page, setPage] = useState(currentPage);
   const heading = useRef<HTMLHeadingElement>(null);
   const previous = useRef(page);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (theme) root.dataset.theme = theme;
+    return () => {
+      delete root.dataset.theme;
+    };
+  }, [theme]);
 
   useEffect(() => {
     function onNavigate() {

@@ -1,6 +1,6 @@
 {
   "identifier": "main",
-  "description": "Allow the bundled ModHub view to read application information.",
+  "description": "Allow the local ModHub view to read application information and manage appearance settings.",
   "windows": ["main"],
-  "permissions": ["allow-get-app-info"]
+  "permissions": ["allow-get-app-info", "allow-get-settings", "allow-save-settings"]
 }
