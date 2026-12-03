@@ -7,6 +7,7 @@ use crate::error::{AppError, ErrorCode};
 
 pub mod curseforge;
 mod http;
+mod http_cache;
 #[cfg(test)]
 mod http_fixture;
 pub mod local;

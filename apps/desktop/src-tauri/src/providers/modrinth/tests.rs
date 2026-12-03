@@ -276,7 +276,7 @@ fn timeout_and_in_flight_cancellation_release_the_request_slot() {
                 stalled,
                 reply(200, "", PROJECT),
             ],
-            Duration::from_millis(150),
+            Duration::from_millis(750),
         );
         adapter
             .project(project_id(), CancellationToken::new())
