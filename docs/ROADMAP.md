@@ -15,11 +15,11 @@
 
 ## Продуктовые этапы
 
-Текущий этап — E00. MH-E00-01 и MH-E00-02 завершены. Следующая задача — MH-E00-03. [План Foundation](TASKS.md#e00-foundation).
+E00 принят локально. Следующая задача — MH-E01 по отдельному заданию владельца. [Приёмка Foundation](SETUP_REPORT.md#mh-e00-03).
 
 | Этап | Предусловия | Цель и основной результат | Критерий приёмки | Статус |
 |---|---|---|---|---|
-| E00 Foundation | PRE-05, решение владельца | Воспроизводимый Git/Rust/pnpm/Vite/React/TS/Tauri фундамент, dev/prod build, CI, docs и базовый IPC | Чистая установка зависимостей, запуск окна, тест IPC, lint/test/build | IN_PROGRESS |
+| E00 Foundation | PRE-05, решение владельца | Воспроизводимый Git/Rust/pnpm/Vite/React/TS/Tauri фундамент, dev/prod build, CI, docs и базовый IPC | Чистая установка зависимостей, запуск окна, тест IPC, lint/test/build | DONE |
 | E01 Storage & shell | E00 | SQLite-миграции, пути, ошибки и jobs, настройки, shell, темы и i18n | Настройки сохранены после перезапуска, миграции проходят, shell доступен с клавиатуры | TODO |
 | E02 Providers | E01 | Контракт и адаптеры Modrinth, CurseForge и local, HTTP/cache и фикстуры | PROV-01–04, live при наличии разрешений | TODO |
 | E03 Catalog | E02 | Поиск, фильтры, сортировки, пагинация и состояния grid/list/table | Базовые SRCH/CAT, UI-01, UI-02 и UI-07 | TODO |

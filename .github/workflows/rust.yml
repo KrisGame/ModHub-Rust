@@ -24,3 +24,9 @@ jobs:
       - run: cargo check --workspace --locked
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
+      - name: Audit Rust dependencies
+        run: |
+          & ./scripts/install-quality-tools.ps1 -Tool cargo-audit
+          $env:Path = "$PWD/.modhub/quality/bin;$env:Path"
+          cargo audit --file Cargo.lock
+          exit $LASTEXITCODE

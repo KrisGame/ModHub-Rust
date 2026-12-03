@@ -1,6 +1,7 @@
 * text=auto
 /.gitattributes text eol=lf
 /.gitignore text eol=lf
+/.env.example text eol=lf
 /Cargo.lock text eol=lf
 *.md text eol=lf
 # Preserve the owner's exact specification bytes.

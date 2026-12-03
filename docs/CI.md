@@ -6,7 +6,9 @@
 
 ## Условия активации
 
-Rust и Frontend CI активированы для MH-E00-01. Rust job использует toolchain из репозитория и запускает fmt, check, Clippy и unit tests. Frontend job ставит Node 26.13.1 и pnpm 11.25.0, использует frozen lockfile, выполняет typecheck, lint, format и Vitest, затем собирает Windows executable Tauri без установщика. Infrastructure CI проверяет инфраструктуру без установки продуктовых пакетов.
+Rust и Frontend CI активированы в E00. Rust job использует toolchain из репозитория, запускает fmt, check, Clippy, unit tests и RustSec через закреплённый `cargo-audit`. Frontend job ставит Node 26.13.1 и pnpm 11.25.0, использует frozen lockfile, выполняет typecheck, lint, format, Vitest и npm Audit, затем собирает Windows executable Tauri без установщика. Infrastructure CI проверяет инфраструктуру без установки продуктовых пакетов. [Политика аудита](SECURITY_ENGINEERING.md#секреты-и-зависимости).
+
+В MH-E00-03 конфигурации проверены локально. На дату приёмки GitHub API вернул 0 запусков Actions для `8c42cf9` на обоих известных адресах. Текущий `origin` — `KrisGame/ModHub-Rust`, `main` на `550cc8c`. Указанный владельцем `KrisGame/ModHub` содержит `main` на `1ed0b73`. Перед первой публикацией на выбранный remote требуется отдельное решение владельца с учётом уже существующей ветки. [ModHub](https://github.com/KrisGame/ModHub) · [ModHub-Rust](https://github.com/KrisGame/ModHub-Rust).
 
 Черновики job в [workflows](ci-templates/) хранятся вне каталога исполняемых workflows. Перед переносом добавь установку инструментов и платформенные prerequisites, подтверди имена команд из манифестов и запусти локальные и hosted проверки с фактическими входами.
 
