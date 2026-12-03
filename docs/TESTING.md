@@ -36,6 +36,8 @@
 
 Для CurseForge запусти `cargo test --workspace --locked providers::curseforge`. Синтетические ответы воспроизводят API v1. Тесты сверяют запросы к loopback, включая безопасный отказ при HTTP-перенаправлении. Отдельные ignored-тесты реального API описаны в [инструкции разработчика](DEVELOPMENT.md#локальная-проверка-curseforge).
 
+Для LocalProvider запусти `cargo test --workspace --locked providers::local`. Тесты создают синтетические файлы и отдельные каталоги. Проверки включают смешанные метаданные, повреждённые архивы, лимиты, обход путей, хеши, отмену и сохранность исходных файлов.
+
 На E00 используй `cargo fmt --all -- --check`, `cargo check --workspace --locked` и `cargo clippy --workspace --all-targets --locked -- -D warnings`. Platform features выбирай по целевому раннеру. Новые группы lint требуют обоснования. `cargo test --workspace --locked` доступен для обычного запуска. В CI используй Nextest и отдельный `cargo test --workspace --locked --doc` для doctests. Для Nextest на ноутбуке передавай `--test-threads 2` через команду или его профиль. [Cargo](https://doc.rust-lang.org/cargo/commands/cargo-test.html), [Nextest](https://nexte.st/docs/running/).
 
 ### Frontend

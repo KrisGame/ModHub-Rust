@@ -59,6 +59,15 @@ const errorDetails = {
     message_key: "error.provider_cancelled",
     retryable: false,
   },
+  LOCAL_READ_FAILED: {
+    message_key: "error.local_read_failed",
+    retryable: false,
+  },
+  UNSAFE_ARCHIVE: { message_key: "error.unsafe_archive", retryable: false },
+  LOCAL_LIMIT_EXCEEDED: {
+    message_key: "error.local_limit_exceeded",
+    retryable: false,
+  },
   INVALID_JOB_RESPONSE: {
     message_key: "error.invalid_job_response",
     retryable: false,
@@ -124,7 +133,10 @@ export function parseNativeAppError(value: unknown): AppError | undefined {
       code === "PROVIDER_RATE_LIMITED" ||
       code === "PROVIDER_UNAVAILABLE" ||
       code === "PROVIDER_INVALID_RESPONSE" ||
-      code === "PROVIDER_CANCELLED") &&
+      code === "PROVIDER_CANCELLED" ||
+      code === "LOCAL_READ_FAILED" ||
+      code === "UNSAFE_ARCHIVE" ||
+      code === "LOCAL_LIMIT_EXCEEDED") &&
     value.message_key === errorDetails[code].message_key &&
     value.retryable === errorDetails[code].retryable &&
     isRecord(value.params) &&

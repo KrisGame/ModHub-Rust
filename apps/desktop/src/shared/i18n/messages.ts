@@ -46,6 +46,9 @@ export const en = {
   "error.provider_unavailable": "The source is temporarily unavailable.",
   "error.provider_invalid_response": "The source returned invalid data.",
   "error.provider_cancelled": "The source request was cancelled.",
+  "error.local_read_failed": "Could not read the local file.",
+  "error.unsafe_archive": "The archive contains disallowed entries.",
+  "error.local_limit_exceeded": "Local content processing limit was exceeded.",
   "error.invalid_job_response":
     "The backend returned task details in an unexpected format.",
   "error.ipc_unavailable": "Could not connect to the backend.",
@@ -103,6 +106,10 @@ export const ru = {
   "error.provider_unavailable": "Источник временно недоступен.",
   "error.provider_invalid_response": "Источник вернул некорректные данные.",
   "error.provider_cancelled": "Запрос к источнику отменён.",
+  "error.local_read_failed": "Не удалось прочитать локальный файл.",
+  "error.unsafe_archive": "Архив содержит недопустимые записи.",
+  "error.local_limit_exceeded":
+    "Превышен лимит обработки локального содержимого.",
   "error.invalid_job_response":
     "Ядро вернуло данные задачи в неожиданном формате.",
   "error.ipc_unavailable": "Не удалось связаться с ядром.",

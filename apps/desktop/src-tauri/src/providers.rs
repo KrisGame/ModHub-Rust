@@ -9,6 +9,7 @@ pub mod curseforge;
 mod http;
 #[cfg(test)]
 mod http_fixture;
+pub mod local;
 mod model;
 pub mod modrinth;
 pub use model::*;
@@ -207,6 +208,9 @@ pub enum SourceError {
     Timeout,
     Unavailable,
     InvalidResponse,
+    LocalReadFailed,
+    UnsafeArchive,
+    LocalLimitExceeded,
     Cancelled,
 }
 
@@ -221,6 +225,9 @@ impl From<SourceError> for AppError {
             SourceError::RateLimited { .. } => ErrorCode::ProviderRateLimited,
             SourceError::Timeout | SourceError::Unavailable => ErrorCode::ProviderUnavailable,
             SourceError::InvalidResponse => ErrorCode::ProviderInvalidResponse,
+            SourceError::LocalReadFailed => ErrorCode::LocalReadFailed,
+            SourceError::UnsafeArchive => ErrorCode::UnsafeArchive,
+            SourceError::LocalLimitExceeded => ErrorCode::LocalLimitExceeded,
             SourceError::Cancelled => ErrorCode::ProviderCancelled,
         };
         Self::new(code, "content_provider")

@@ -237,3 +237,12 @@ SHA-256 принятого релизного executable — `8733033488F101D81C
 - **VERIFIED, Q2** — форматирование, Clippy, Cargo check, 35 Rust-тестов, 22 Vitest-теста, линтеры и релизная сборка Windows x64. Playwright E2E и hosted CI остаются отложенными.
 
 Следующая задача — MH-E02-04, LocalProvider.
+
+## MH-E02-04
+
+- **VERIFIED, LocalProvider** — шесть синтетических тестов покрывают Fabric, Forge, NeoForge, Quilt, ресурспаки, датапаки и шейдеры, неизвестные форматы, смешанные декларации, повреждения, хеши, отмену и отсутствие изменений исходных файлов.
+- **VERIFIED, безопасность** — проверены отказ при Windows junction и обходе пути, отсутствие файла, лимиты входного файла, пакета, количества записей и распаковки метаданных. RustSec не обнаружил новых проблем и сохранил предупреждение о `chrono`. Linux/macOS smoke не запускался.
+- **VERIFIED, Q2** — 41 Rust-тест, 22 Vitest-теста, линтеры, проверка типов, форматирование и Windows x64 release build. Пройдены изолированные HTTP-регрессии Modrinth и CurseForge.
+- **DEFERRED** — CurseForge live без `CURSEFORGE_API_KEY`, Playwright E2E, `cargo-deny` и hosted CI.
+
+Следующая задача — MH-E02-05, политика HTTP-кеша в пределах разрешений источников.

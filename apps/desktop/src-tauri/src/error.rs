@@ -27,6 +27,9 @@ pub enum ErrorCode {
     ProviderUnavailable,
     ProviderInvalidResponse,
     ProviderCancelled,
+    LocalReadFailed,
+    UnsafeArchive,
+    LocalLimitExceeded,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -87,6 +90,9 @@ impl AppError {
                 "error.provider_invalid_response",
             ),
             ErrorCode::ProviderCancelled => ("PROVIDER_CANCELLED", "error.provider_cancelled"),
+            ErrorCode::LocalReadFailed => ("LOCAL_READ_FAILED", "error.local_read_failed"),
+            ErrorCode::UnsafeArchive => ("UNSAFE_ARCHIVE", "error.unsafe_archive"),
+            ErrorCode::LocalLimitExceeded => ("LOCAL_LIMIT_EXCEEDED", "error.local_limit_exceeded"),
         };
         let correlation_id = format!(
             "ipc-{}",
