@@ -30,6 +30,8 @@
 
 Для локализации `just test-ui` проверяет паритет словарей, системные предпочтения, fallback и `Intl`. Rust проверяет совместимость старых запросов сохранения, валидацию языка и откат общих настроек. В изолированном нативном окне проверь обе локали при минимальном размере, перезапуск и ошибку сохранения.
 
+`cargo test --workspace --locked providers` использует синтетические нормализованные фикстуры в `tests/fixtures/providers/`. Они проверяют форму общего контракта и сохранение исходных полей. Recorded HTTP-фикстуры относятся к тестам конкретных адаптеров.
+
 На E00 используй `cargo fmt --all -- --check`, `cargo check --workspace --locked` и `cargo clippy --workspace --all-targets --locked -- -D warnings`. Platform features выбирай по целевому раннеру. Новые группы lint требуют обоснования. `cargo test --workspace --locked` доступен для обычного запуска. В CI используй Nextest и отдельный `cargo test --workspace --locked --doc` для doctests. Для Nextest на ноутбуке передавай `--test-threads 2` через команду или его профиль. [Cargo](https://doc.rust-lang.org/cargo/commands/cargo-test.html), [Nextest](https://nexte.st/docs/running/).
 
 ### Frontend

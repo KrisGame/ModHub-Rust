@@ -27,6 +27,38 @@ const errorDetails = {
   JOB_UNAVAILABLE: { message_key: "error.job_unavailable", retryable: false },
   JOB_FAILED: { message_key: "error.job_failed", retryable: false },
   JOB_INTERRUPTED: { message_key: "error.job_interrupted", retryable: false },
+  PROVIDER_UNSUPPORTED: {
+    message_key: "error.provider_unsupported",
+    retryable: false,
+  },
+  PROVIDER_DISABLED: {
+    message_key: "error.provider_disabled",
+    retryable: false,
+  },
+  PROVIDER_ACCESS_DENIED: {
+    message_key: "error.provider_access_denied",
+    retryable: false,
+  },
+  PROVIDER_NOT_FOUND: {
+    message_key: "error.provider_not_found",
+    retryable: false,
+  },
+  PROVIDER_RATE_LIMITED: {
+    message_key: "error.provider_rate_limited",
+    retryable: false,
+  },
+  PROVIDER_UNAVAILABLE: {
+    message_key: "error.provider_unavailable",
+    retryable: true,
+  },
+  PROVIDER_INVALID_RESPONSE: {
+    message_key: "error.provider_invalid_response",
+    retryable: false,
+  },
+  PROVIDER_CANCELLED: {
+    message_key: "error.provider_cancelled",
+    retryable: false,
+  },
   INVALID_JOB_RESPONSE: {
     message_key: "error.invalid_job_response",
     retryable: false,
@@ -84,7 +116,15 @@ export function parseNativeAppError(value: unknown): AppError | undefined {
       code === "JOB_CAPACITY" ||
       code === "JOB_UNAVAILABLE" ||
       code === "JOB_FAILED" ||
-      code === "JOB_INTERRUPTED") &&
+      code === "JOB_INTERRUPTED" ||
+      code === "PROVIDER_UNSUPPORTED" ||
+      code === "PROVIDER_DISABLED" ||
+      code === "PROVIDER_ACCESS_DENIED" ||
+      code === "PROVIDER_NOT_FOUND" ||
+      code === "PROVIDER_RATE_LIMITED" ||
+      code === "PROVIDER_UNAVAILABLE" ||
+      code === "PROVIDER_INVALID_RESPONSE" ||
+      code === "PROVIDER_CANCELLED") &&
     value.message_key === errorDetails[code].message_key &&
     value.retryable === errorDetails[code].retryable &&
     isRecord(value.params) &&

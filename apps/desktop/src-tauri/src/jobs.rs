@@ -120,6 +120,10 @@ pub struct JobContext {
 }
 
 impl JobContext {
+    pub fn child_cancellation_token(&self) -> CancellationToken {
+        self.cancellation.child_token()
+    }
+
     pub fn is_cancelled(&self) -> bool {
         self.cancellation.is_cancelled()
     }

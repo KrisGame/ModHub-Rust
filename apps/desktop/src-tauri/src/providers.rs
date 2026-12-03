@@ -1,0 +1,278 @@
+use std::{future::Future, num::NonZeroU32, pin::Pin, time::Duration};
+
+use serde::{Deserialize, Serialize};
+use tokio_util::sync::CancellationToken;
+
+use crate::error::{AppError, ErrorCode};
+
+mod model;
+pub use model::*;
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Operation {
+    Search,
+    Project,
+    Versions,
+    Files,
+    Dependencies,
+    Categories,
+    ResolveHash,
+    Dependents,
+    DownloadMetadata,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Filter {
+    ContentKind,
+    CategoryAny,
+    CategoryAll,
+    GameVersion,
+    Loader,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Sort {
+    #[default]
+    Relevance,
+    Downloads,
+    RecentlyUpdated,
+    Newest,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Pagination {
+    Offset {
+        max_offset: Option<u32>,
+        max_limit: NonZeroU32,
+    },
+    Cursor {
+        max_limit: NonZeroU32,
+    },
+    Unpaged,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PageRequest {
+    Offset {
+        offset: u32,
+        limit: NonZeroU32,
+    },
+    Cursor {
+        after: Option<ExternalKey>,
+        limit: NonZeroU32,
+    },
+    Unpaged,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct Page<T> {
+    pub items: Vec<T>,
+    pub total: Option<u64>,
+    pub continuation: Continuation,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Continuation {
+    Next { page: PageRequest },
+    End,
+    Unknown,
+    LimitReached,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Distribution {
+    PerFile,
+    ManualOnly,
+    LocalOnly,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Capabilities {
+    pub operations: Vec<Operation>,
+    pub content_kinds: Vec<ContentKind>,
+    pub search_filters: Vec<Filter>,
+    pub search_sorts: Vec<Sort>,
+    pub search_pagination: Pagination,
+    pub version_pagination: Pagination,
+    pub dependent_pagination: Pagination,
+    pub distribution: Distribution,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "mode", content = "ids", rename_all = "snake_case")]
+pub enum CategoryFilter {
+    Any(Vec<CategoryId>),
+    All(Vec<CategoryId>),
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct SearchRequest {
+    pub query: Option<String>,
+    pub kind: Option<ContentKind>,
+    pub categories: Option<CategoryFilter>,
+    pub game_version: Option<GameVersion>,
+    pub loader: Option<Loader>,
+    pub sort: Sort,
+    pub locale: Option<ExternalKey>,
+    pub page: PageRequest,
+}
+
+impl SearchRequest {
+    pub fn validate(&self, source: Source, capabilities: &Capabilities) -> Result<(), SourceError> {
+        let category_mode = match &self.categories {
+            Some(CategoryFilter::Any(ids)) => Some((Filter::CategoryAny, ids)),
+            Some(CategoryFilter::All(ids)) => Some((Filter::CategoryAll, ids)),
+            None => None,
+        };
+        if let Some((_, ids)) = category_mode
+            && (ids.is_empty() || ids.iter().any(|id| id.0.source() != source))
+        {
+            return Err(SourceError::InvalidRequest);
+        }
+        let filters = [
+            self.kind.as_ref().map(|_| Filter::ContentKind),
+            category_mode.map(|(mode, _)| mode),
+            self.game_version.as_ref().map(|_| Filter::GameVersion),
+            self.loader.as_ref().map(|_| Filter::Loader),
+        ];
+        if !capabilities.operations.contains(&Operation::Search)
+            || !capabilities.search_sorts.contains(&self.sort)
+            || self
+                .kind
+                .as_ref()
+                .is_some_and(|kind| !capabilities.content_kinds.contains(kind))
+            || filters
+                .into_iter()
+                .flatten()
+                .any(|filter| !capabilities.search_filters.contains(&filter))
+        {
+            return Err(SourceError::Unsupported(Operation::Search));
+        }
+        self.page
+            .validate(capabilities.search_pagination, Operation::Search)
+    }
+}
+
+impl PageRequest {
+    pub fn validate(
+        &self,
+        pagination: Pagination,
+        operation: Operation,
+    ) -> Result<(), SourceError> {
+        match (self, pagination) {
+            (
+                Self::Offset { offset, limit },
+                Pagination::Offset {
+                    max_offset,
+                    max_limit,
+                },
+            ) => {
+                if *limit > max_limit || max_offset.is_some_and(|max| *offset > max) {
+                    return Err(SourceError::InvalidRequest);
+                }
+            }
+            (Self::Cursor { limit, .. }, Pagination::Cursor { max_limit }) => {
+                if *limit > max_limit {
+                    return Err(SourceError::InvalidRequest);
+                }
+            }
+            (Self::Unpaged, Pagination::Unpaged) => {}
+            _ => return Err(SourceError::Unsupported(operation)),
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SourceError {
+    InvalidRequest,
+    Unsupported(Operation),
+    Disabled,
+    Unauthorized,
+    Forbidden,
+    NotFound,
+    RateLimited { retry_after: Option<Duration> },
+    Timeout,
+    Unavailable,
+    InvalidResponse,
+    Cancelled,
+}
+
+impl From<SourceError> for AppError {
+    fn from(error: SourceError) -> Self {
+        let code = match error {
+            SourceError::InvalidRequest => ErrorCode::InvalidRequest,
+            SourceError::Unsupported(_) => ErrorCode::ProviderUnsupported,
+            SourceError::Disabled => ErrorCode::ProviderDisabled,
+            SourceError::Unauthorized | SourceError::Forbidden => ErrorCode::ProviderAccessDenied,
+            SourceError::NotFound => ErrorCode::ProviderNotFound,
+            SourceError::RateLimited { .. } => ErrorCode::ProviderRateLimited,
+            SourceError::Timeout | SourceError::Unavailable => ErrorCode::ProviderUnavailable,
+            SourceError::InvalidResponse => ErrorCode::ProviderInvalidResponse,
+            SourceError::Cancelled => ErrorCode::ProviderCancelled,
+        };
+        Self::new(code, "content_provider")
+    }
+}
+
+pub type ProviderFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, SourceError>> + Send + 'a>>;
+
+/// Drop cancellation-safe work when the caller cancels. Side-effectful operations
+/// must coordinate cleanup explicitly before returning.
+pub async fn with_cancellation<T>(
+    token: &CancellationToken,
+    operation: impl Future<Output = Result<T, SourceError>>,
+) -> Result<T, SourceError> {
+    token
+        .run_until_cancelled(operation)
+        .await
+        .unwrap_or(Err(SourceError::Cancelled))
+}
+
+/// Adapters validate source namespaces and declared capabilities before I/O.
+/// Treat cancellation as a distinct result; do not return a partial success.
+pub trait ContentProvider: Send + Sync {
+    fn source(&self) -> Source;
+    fn capabilities(&self) -> &Capabilities;
+    fn search(
+        &self,
+        request: SearchRequest,
+        cancel: CancellationToken,
+    ) -> ProviderFuture<'_, Page<Project>>;
+    fn project(&self, id: ProjectId, cancel: CancellationToken) -> ProviderFuture<'_, Project>;
+    fn versions(
+        &self,
+        id: ProjectId,
+        page: PageRequest,
+        cancel: CancellationToken,
+    ) -> ProviderFuture<'_, Page<Version>>;
+    fn files(&self, id: VersionId, cancel: CancellationToken) -> ProviderFuture<'_, Vec<File>>;
+    fn dependencies(
+        &self,
+        id: VersionId,
+        cancel: CancellationToken,
+    ) -> ProviderFuture<'_, Vec<Dependency>>;
+    fn categories(&self, cancel: CancellationToken) -> ProviderFuture<'_, Vec<Category>>;
+    fn resolve_hash(
+        &self,
+        hash: FileHash,
+        cancel: CancellationToken,
+    ) -> ProviderFuture<'_, Vec<File>>;
+    fn dependents(
+        &self,
+        id: ProjectId,
+        page: PageRequest,
+        cancel: CancellationToken,
+    ) -> ProviderFuture<'_, Page<Project>>;
+    fn download_metadata(&self, id: FileId, cancel: CancellationToken) -> ProviderFuture<'_, File>;
+}
+
+#[cfg(test)]
+mod tests;

@@ -19,6 +19,14 @@ pub enum ErrorCode {
     JobUnavailable,
     JobFailed,
     JobInterrupted,
+    ProviderUnsupported,
+    ProviderDisabled,
+    ProviderAccessDenied,
+    ProviderNotFound,
+    ProviderRateLimited,
+    ProviderUnavailable,
+    ProviderInvalidResponse,
+    ProviderCancelled,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -60,6 +68,25 @@ impl AppError {
             ErrorCode::JobUnavailable => ("JOB_UNAVAILABLE", "error.job_unavailable"),
             ErrorCode::JobFailed => ("JOB_FAILED", "error.job_failed"),
             ErrorCode::JobInterrupted => ("JOB_INTERRUPTED", "error.job_interrupted"),
+            ErrorCode::ProviderUnsupported => {
+                ("PROVIDER_UNSUPPORTED", "error.provider_unsupported")
+            }
+            ErrorCode::ProviderDisabled => ("PROVIDER_DISABLED", "error.provider_disabled"),
+            ErrorCode::ProviderAccessDenied => {
+                ("PROVIDER_ACCESS_DENIED", "error.provider_access_denied")
+            }
+            ErrorCode::ProviderNotFound => ("PROVIDER_NOT_FOUND", "error.provider_not_found"),
+            ErrorCode::ProviderRateLimited => {
+                ("PROVIDER_RATE_LIMITED", "error.provider_rate_limited")
+            }
+            ErrorCode::ProviderUnavailable => {
+                ("PROVIDER_UNAVAILABLE", "error.provider_unavailable")
+            }
+            ErrorCode::ProviderInvalidResponse => (
+                "PROVIDER_INVALID_RESPONSE",
+                "error.provider_invalid_response",
+            ),
+            ErrorCode::ProviderCancelled => ("PROVIDER_CANCELLED", "error.provider_cancelled"),
         };
         let correlation_id = format!(
             "ipc-{}",
@@ -71,7 +98,10 @@ impl AppError {
             correlation_id,
             "ModHub operation failed"
         );
-        let retryable = matches!(code, ErrorCode::SettingsReadFailed | ErrorCode::JobCapacity);
+        let retryable = matches!(
+            code,
+            ErrorCode::SettingsReadFailed | ErrorCode::JobCapacity | ErrorCode::ProviderUnavailable
+        );
         Self {
             code,
             message_key,

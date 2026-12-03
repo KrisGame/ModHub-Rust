@@ -1,0 +1,95 @@
+{
+  "project": {
+    "id": {
+      "source": "modrinth",
+      "id": "42"
+    },
+    "title": "Fixture project",
+    "loaders": [],
+    "kinds": [
+      "mod"
+    ],
+    "categories": [
+      {
+        "source": "modrinth",
+        "id": "technology"
+      }
+    ],
+    "provenance": {
+      "api_version": "v2",
+      "source_metadata": {
+        "client_side": "optional"
+      }
+    }
+  },
+  "version": {
+    "id": {
+      "source": "modrinth",
+      "id": "Vers0001"
+    },
+    "project": {
+      "source": "modrinth",
+      "id": "42"
+    },
+    "name": "Example",
+    "game_versions": [
+      "1.21.1"
+    ],
+    "loaders": [
+      "fabric"
+    ],
+    "channel": "release",
+    "provenance": {
+      "api_version": "v2",
+      "source_metadata": {}
+    }
+  },
+  "file": {
+    "id": {
+      "version": {
+        "source": "modrinth",
+        "id": "Vers0001"
+      },
+      "external_file": "example.jar"
+    },
+    "filename": "example.jar",
+    "size_bytes": 370,
+    "download": {
+      "policy": "direct",
+      "url": "https://example.invalid/example.jar"
+    },
+    "provenance": {
+      "api_version": "v2",
+      "source_metadata": {}
+    }
+  },
+  "category": {
+    "id": {
+      "source": "modrinth",
+      "id": "technology"
+    },
+    "name": "Technology",
+    "provenance": {
+      "api_version": "v2",
+      "source_metadata": {
+        "project_type": "mod"
+      }
+    }
+  },
+  "dependency": {
+    "origin": {
+      "source": "modrinth",
+      "id": "Vers0001"
+    },
+    "kind": "required",
+    "target_version": {
+      "source": "modrinth",
+      "id": "Vers0002"
+    },
+    "target_project": null,
+    "provenance": {
+      "api_version": "v2",
+      "source_metadata": {}
+    }
+  }
+}

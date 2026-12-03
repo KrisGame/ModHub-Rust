@@ -1,0 +1,108 @@
+{
+  "project": {
+    "id": {
+      "source": "curseforge",
+      "id": 42
+    },
+    "title": "Fixture project",
+    "loaders": null,
+    "kinds": [
+      "mod"
+    ],
+    "categories": [
+      {
+        "source": "curseforge",
+        "id": 19
+      }
+    ],
+    "provenance": {
+      "api_version": "v1",
+      "source_metadata": {
+        "classId": 6
+      }
+    }
+  },
+  "version": {
+    "id": {
+      "source": "curseforge",
+      "id": 87
+    },
+    "project": {
+      "source": "curseforge",
+      "id": 42
+    },
+    "name": null,
+    "game_versions": [
+      "1.21.1"
+    ],
+    "loaders": [
+      {
+        "other": "future"
+      }
+    ],
+    "channel": "release",
+    "provenance": {
+      "api_version": "v1",
+      "source_metadata": {
+        "gameVersions": [
+          "1.21.1",
+          "Future"
+        ]
+      }
+    }
+  },
+  "file": {
+    "id": {
+      "version": {
+        "source": "curseforge",
+        "id": 87
+      },
+      "external_file": "87"
+    },
+    "filename": "example.jar",
+    "size_bytes": null,
+    "download": {
+      "policy": "blocked"
+    },
+    "provenance": {
+      "api_version": "v1",
+      "source_metadata": {
+        "allowModDistribution": false,
+        "downloadUrl": null
+      }
+    }
+  },
+  "category": {
+    "id": {
+      "source": "curseforge",
+      "id": 19
+    },
+    "name": "Technology",
+    "provenance": {
+      "api_version": "v1",
+      "source_metadata": {
+        "classId": 6
+      }
+    }
+  },
+  "dependency": {
+    "origin": {
+      "source": "curseforge",
+      "id": 87
+    },
+    "kind": {
+      "other": "tool"
+    },
+    "target_version": null,
+    "target_project": {
+      "source": "curseforge",
+      "id": 43
+    },
+    "provenance": {
+      "api_version": "v1",
+      "source_metadata": {
+        "relationType": 1
+      }
+    }
+  }
+}
