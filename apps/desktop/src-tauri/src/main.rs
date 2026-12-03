@@ -1,12 +1,22 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app_info;
+mod error;
 
 fn with_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
     builder.invoke_handler(tauri::generate_handler![app_info::get_app_info])
 }
 
 fn main() {
+    if tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_target(false)
+        .with_ansi(false)
+        .try_init()
+        .is_err()
+    {
+        eprintln!("ModHub diagnostic subscriber could not be initialized");
+    }
     with_commands(tauri::Builder::default())
         .run(tauri::generate_context!())
         .expect("failed to run ModHub");
@@ -32,7 +42,7 @@ mod tests {
             callback: CallbackFn(0),
             error: CallbackFn(1),
             url: url.parse().unwrap(),
-            body: InvokeBody::default(),
+            body: InvokeBody::Json(serde_json::json!({})),
             headers: Default::default(),
             invoke_key: INVOKE_KEY.into(),
         }
@@ -64,6 +74,25 @@ mod tests {
                 "version": env!("CARGO_PKG_VERSION"),
                 "platform": std::env::consts::OS,
                 "architecture": std::env::consts::ARCH,
+            })
+        );
+        let mut invalid = app_info_request();
+        invalid.body = InvokeBody::Json(serde_json::json!({ "unexpected": "opaque-test-value" }));
+        let response = get_ipc_response(&main, invalid).unwrap_err();
+        let id = response["correlation_id"].as_str().unwrap();
+        assert!(
+            id.strip_prefix("ipc-")
+                .and_then(|n| n.parse::<u64>().ok())
+                .is_some()
+        );
+        assert_eq!(
+            response,
+            serde_json::json!({
+                "code": "INVALID_REQUEST",
+                "message_key": "error.invalid_request",
+                "params": {},
+                "retryable": false,
+                "correlation_id": id,
             })
         );
         let error = get_ipc_response(&other, app_info_request()).unwrap_err();

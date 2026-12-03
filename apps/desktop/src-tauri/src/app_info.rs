@@ -1,4 +1,7 @@
 use serde::Serialize;
+use tauri::ipc::{InvokeBody, Request};
+
+use crate::error::AppError;
 
 #[derive(Debug, Serialize)]
 pub(crate) struct AppInfo {
@@ -9,12 +12,22 @@ pub(crate) struct AppInfo {
 }
 
 #[tauri::command]
-pub(crate) fn get_app_info<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> AppInfo {
+pub(crate) fn get_app_info<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    request: Request<'_>,
+) -> Result<AppInfo, AppError> {
+    if !matches!(
+        request.body(),
+        InvokeBody::Json(body) if body.as_object().is_some_and(|args| args.is_empty())
+    ) {
+        return Err(AppError::invalid_request("get_app_info"));
+    }
+
     let package = app.package_info();
-    AppInfo {
+    Ok(AppInfo {
         name: package.name.clone(),
         version: package.version.to_string(),
         platform: std::env::consts::OS,
         architecture: std::env::consts::ARCH,
-    }
+    })
 }

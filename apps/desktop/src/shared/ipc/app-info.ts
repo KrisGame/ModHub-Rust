@@ -1,4 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
+import { createAppError, normalizeIpcError } from "./app-error";
+import type { IpcResult } from "./app-error";
 
 export interface AppInfo {
   name: string;
@@ -6,10 +8,6 @@ export interface AppInfo {
   platform: string;
   architecture: string;
 }
-
-export type AppInfoResult =
-  | { ok: true; info: AppInfo }
-  | { ok: false; code: "APP_INFO_UNAVAILABLE" | "INVALID_APP_INFO" };
 
 function isAppInfo(value: unknown): value is AppInfo {
   return (
@@ -26,14 +24,14 @@ function isAppInfo(value: unknown): value is AppInfo {
   );
 }
 
-export async function getAppInfo(): Promise<AppInfoResult> {
+export async function getAppInfo(): Promise<IpcResult<AppInfo>> {
   try {
     const response = await invoke<unknown>("get_app_info");
     if (isAppInfo(response)) {
-      return { ok: true, info: response };
+      return { ok: true, data: response };
     }
-    return { ok: false, code: "INVALID_APP_INFO" };
-  } catch {
-    return { ok: false, code: "APP_INFO_UNAVAILABLE" };
+    return { ok: false, error: createAppError("INVALID_APP_INFO") };
+  } catch (error) {
+    return { ok: false, error: normalizeIpcError(error) };
   }
 }
