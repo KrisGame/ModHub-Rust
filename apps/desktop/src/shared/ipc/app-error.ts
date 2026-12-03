@@ -22,6 +22,15 @@ const errorDetails = {
     message_key: "error.invalid_settings_response",
     retryable: false,
   },
+  JOB_NOT_FOUND: { message_key: "error.job_not_found", retryable: false },
+  JOB_CAPACITY: { message_key: "error.job_capacity", retryable: true },
+  JOB_UNAVAILABLE: { message_key: "error.job_unavailable", retryable: false },
+  JOB_FAILED: { message_key: "error.job_failed", retryable: false },
+  JOB_INTERRUPTED: { message_key: "error.job_interrupted", retryable: false },
+  INVALID_JOB_RESPONSE: {
+    message_key: "error.invalid_job_response",
+    retryable: false,
+  },
   IPC_UNAVAILABLE: { message_key: "error.ipc_unavailable", retryable: true },
   INVALID_APP_INFO: { message_key: "error.invalid_app_info", retryable: false },
   UI_FAILURE: { message_key: "error.ui_failure", retryable: true },
@@ -52,12 +61,16 @@ export function createAppError(
   };
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 export function normalizeIpcError(value: unknown): AppError {
-  if (!isRecord(value)) return createAppError("IPC_UNAVAILABLE");
+  return parseNativeAppError(value) ?? createAppError("IPC_UNAVAILABLE");
+}
+
+export function parseNativeAppError(value: unknown): AppError | undefined {
+  if (!isRecord(value)) return undefined;
   const { code } = value;
   if (
     (code === "INVALID_REQUEST" ||
@@ -66,7 +79,12 @@ export function normalizeIpcError(value: unknown): AppError {
       code === "STORAGE_MIGRATION_FAILED" ||
       code === "SETTINGS_INVALID" ||
       code === "SETTINGS_READ_FAILED" ||
-      code === "SETTINGS_WRITE_FAILED") &&
+      code === "SETTINGS_WRITE_FAILED" ||
+      code === "JOB_NOT_FOUND" ||
+      code === "JOB_CAPACITY" ||
+      code === "JOB_UNAVAILABLE" ||
+      code === "JOB_FAILED" ||
+      code === "JOB_INTERRUPTED") &&
     value.message_key === errorDetails[code].message_key &&
     value.retryable === errorDetails[code].retryable &&
     isRecord(value.params) &&
@@ -76,5 +94,5 @@ export function normalizeIpcError(value: unknown): AppError {
   ) {
     return createAppError(code, value.correlation_id);
   }
-  return createAppError("IPC_UNAVAILABLE");
+  return undefined;
 }

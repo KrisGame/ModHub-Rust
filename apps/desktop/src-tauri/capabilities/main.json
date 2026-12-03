@@ -1,6 +1,15 @@
 {
   "identifier": "main",
-  "description": "Allow the local ModHub view to read application information and manage appearance settings.",
+  "description": "Allow the local ModHub view to read application information, manage appearance settings and observe or cancel jobs.",
   "windows": ["main"],
-  "permissions": ["allow-get-app-info", "allow-get-settings", "allow-save-settings"]
+  "permissions": [
+    "allow-get-app-info",
+    "allow-get-settings",
+    "allow-save-settings",
+    "allow-list-jobs",
+    "allow-get-job",
+    "allow-cancel-job",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten"
+  ]
 }

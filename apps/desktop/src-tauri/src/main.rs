@@ -2,13 +2,16 @@
 
 mod app_info;
 mod app_paths;
-mod error;
+mod jobs_ipc;
 mod settings_ipc;
 mod storage;
 
-use tauri::{Manager, RunEvent};
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use crate::{app_paths::AppPaths, error::AppError, storage::Storage};
+use modhub::error;
+use modhub::jobs::{CHANGED_EVENT, JobManager};
+use tauri::{Emitter, EventTarget, Manager, RunEvent};
 
 type StorageState = Result<Storage, AppError>;
 
@@ -16,8 +19,40 @@ fn with_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builde
     builder.invoke_handler(tauri::generate_handler![
         app_info::get_app_info,
         settings_ipc::get_settings,
-        settings_ipc::save_settings
+        settings_ipc::save_settings,
+        jobs_ipc::list_jobs,
+        jobs_ipc::get_job,
+        jobs_ipc::cancel_job
     ])
+}
+
+fn forward_job_events<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    jobs: &JobManager,
+) -> tauri::async_runtime::JoinHandle<()> {
+    let app = app.clone();
+    let mut events = jobs.subscribe();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            match events.recv().await {
+                Ok(event) => {
+                    if app
+                        .emit_to(EventTarget::webview_window("main"), CHANGED_EVENT, event)
+                        .is_err()
+                    {
+                        tracing::warn!("Failed to deliver job event");
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    })
+}
+
+struct Shutdown {
+    phase: AtomicU8,
+    events: tauri::async_runtime::JoinHandle<()>,
 }
 
 fn main() {
@@ -35,16 +70,42 @@ fn main() {
             let storage = AppPaths::resolve(app)
                 .and_then(|paths| tauri::async_runtime::block_on(Storage::open(&paths)));
             app.manage::<StorageState>(storage);
+            let jobs = JobManager::new();
+            let events = forward_job_events(app.handle(), &jobs);
+            app.manage(jobs);
+            app.manage(Shutdown {
+                phase: AtomicU8::new(0),
+                events,
+            });
             Ok(())
         })
         .build(tauri::generate_context!())
         .expect("failed to build ModHub")
         .run(|app, event| {
-            if matches!(event, RunEvent::Exit)
-                && let Some(state) = app.try_state::<StorageState>()
-                && let Ok(storage) = state.inner()
-            {
-                tauri::async_runtime::block_on(storage.close());
+            if let RunEvent::ExitRequested { api, code, .. } = event {
+                let shutdown = app.state::<Shutdown>();
+                if shutdown.phase.load(Ordering::Acquire) == 2 {
+                    return;
+                }
+                api.prevent_exit();
+                if shutdown
+                    .phase
+                    .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+                    .is_err()
+                {
+                    return;
+                }
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    app.state::<JobManager>().shutdown().await;
+                    if let Ok(storage) = app.state::<StorageState>().inner() {
+                        storage.close().await;
+                    }
+                    let shutdown = app.state::<Shutdown>();
+                    shutdown.events.abort();
+                    shutdown.phase.store(2, Ordering::Release);
+                    app.exit(code.unwrap_or(0));
+                });
             }
         });
 }
@@ -77,6 +138,70 @@ mod tests {
 
     fn app_info_request() -> InvokeRequest {
         request("get_app_info", serde_json::json!({}))
+    }
+
+    #[test]
+    fn jobs_ipc_validates_scope_and_uses_real_registry() {
+        use modhub::jobs::{JobManager, JobOutcome};
+        use serde_json::json;
+        use tauri::Manager;
+        use tauri::async_runtime::block_on;
+
+        let root = tempfile::tempdir().unwrap();
+        let app = super::with_commands(mock_builder())
+            .build(tauri::generate_context!())
+            .unwrap();
+        let jobs = JobManager::new();
+        app.manage(jobs.clone());
+        let main = WebviewWindowBuilder::new(&app, "main", WebviewUrl::default())
+            .data_directory(root.path().join("main"))
+            .build()
+            .unwrap();
+        let other = WebviewWindowBuilder::new(&app, "other", WebviewUrl::default())
+            .data_directory(root.path().join("other"))
+            .build()
+            .unwrap();
+        let read = |command, args| {
+            get_ipc_response(&main, request(command, args))
+                .unwrap()
+                .deserialize::<serde_json::Value>()
+                .unwrap()
+        };
+        assert_eq!(
+            read("list_jobs", json!({})),
+            json!({"sequence": 0, "jobs": []})
+        );
+        let id = block_on(async {
+            jobs.start(|context| async move {
+                context.cancelled().await;
+                Ok(JobOutcome::Cancelled)
+            })
+            .unwrap()
+        });
+        let args = json!({"jobId": id});
+        assert_eq!(read("get_job", args.clone())["id"], json!(id));
+        for (command, payload) in [
+            ("list_jobs", json!({})),
+            ("get_job", args.clone()),
+            ("cancel_job", args.clone()),
+        ] {
+            assert!(get_ipc_response(&other, request(command, payload.clone())).is_err());
+            let mut remote = request(command, payload);
+            remote.url = "https://example.invalid".parse().unwrap();
+            assert!(get_ipc_response(&main, remote).is_err());
+        }
+        assert_eq!(read("get_job", args.clone())["state"]["status"], "running");
+        let invalid = get_ipc_response(&main, request("cancel_job", json!({"jobId": "invalid"})))
+            .unwrap_err();
+        assert_eq!(invalid["code"], "INVALID_REQUEST");
+        assert_eq!(invalid["params"], json!({}));
+        assert_eq!(read("cancel_job", args.clone()), "requested");
+        block_on(jobs.shutdown());
+        assert_eq!(
+            read("get_job", args.clone())["state"]["status"],
+            "cancelled"
+        );
+        assert_eq!(read("cancel_job", args), "already_finished");
     }
 
     #[test]

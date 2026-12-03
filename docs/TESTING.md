@@ -26,6 +26,8 @@
 
 Для настроек запускай `cargo test --workspace --locked settings` и `just test-ui`. Rust проверяет defaults, повторное открытие, повреждённый JSON, неизвестные значения, конкурентную запись и сбой commit через отложенный внешний ключ. IPC-тест проверяет форму аргументов и локальный доступ окна `main`. В нативном окне проверь применение темы, её сохранение после перезапуска и сохранение прежней темы при отказе записи.
 
+Для примитивов фоновых задач запускай `cargo test --workspace --locked jobs` и `just test-ui`. Тесты запускают изолированные Tokio futures и проверяют состояния, ошибку и панику, частоту событий, конкуренцию, гонку отмены с завершением, ограничение истории и освобождение ресурсов. Tauri mock проверяет реальные обработчики и их ACL. Нативный smoke использует пустой реестр, проверяет подписку и отписку, команды IPC и штатный выход приложения.
+
 На E00 используй `cargo fmt --all -- --check`, `cargo check --workspace --locked` и `cargo clippy --workspace --all-targets --locked -- -D warnings`. Platform features выбирай по целевому раннеру. Новые группы lint требуют обоснования. `cargo test --workspace --locked` доступен для обычного запуска. В CI используй Nextest и отдельный `cargo test --workspace --locked --doc` для doctests. Для Nextest на ноутбуке передавай `--test-threads 2` через команду или его профиль. [Cargo](https://doc.rust-lang.org/cargo/commands/cargo-test.html), [Nextest](https://nexte.st/docs/running/).
 
 ### Frontend

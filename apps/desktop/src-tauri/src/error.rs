@@ -6,7 +6,7 @@ static NEXT_CORRELATION_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub(crate) enum ErrorCode {
+pub enum ErrorCode {
     InvalidRequest,
     PathInvalid,
     StorageUnavailable,
@@ -14,13 +14,18 @@ pub(crate) enum ErrorCode {
     SettingsInvalid,
     SettingsReadFailed,
     SettingsWriteFailed,
+    JobNotFound,
+    JobCapacity,
+    JobUnavailable,
+    JobFailed,
+    JobInterrupted,
 }
 
 #[derive(Clone, Debug, Serialize)]
 struct ErrorParams {}
 
 #[derive(Clone, Debug, Serialize)]
-pub(crate) struct AppError {
+pub struct AppError {
     code: ErrorCode,
     message_key: &'static str,
     params: ErrorParams,
@@ -29,15 +34,15 @@ pub(crate) struct AppError {
 }
 
 impl AppError {
-    pub(crate) fn invalid_request(command: &'static str) -> Self {
+    pub fn invalid_request(command: &'static str) -> Self {
         Self::new(ErrorCode::InvalidRequest, command)
     }
 
-    pub(crate) fn storage(code: ErrorCode) -> Self {
+    pub fn storage(code: ErrorCode) -> Self {
         Self::new(code, "storage_startup")
     }
 
-    pub(crate) fn new(code: ErrorCode, operation: &'static str) -> Self {
+    pub fn new(code: ErrorCode, operation: &'static str) -> Self {
         let (label, message_key) = match code {
             ErrorCode::InvalidRequest => ("INVALID_REQUEST", "error.invalid_request"),
             ErrorCode::PathInvalid => ("PATH_INVALID", "error.path_invalid"),
@@ -50,6 +55,11 @@ impl AppError {
             ErrorCode::SettingsWriteFailed => {
                 ("SETTINGS_WRITE_FAILED", "error.settings_write_failed")
             }
+            ErrorCode::JobNotFound => ("JOB_NOT_FOUND", "error.job_not_found"),
+            ErrorCode::JobCapacity => ("JOB_CAPACITY", "error.job_capacity"),
+            ErrorCode::JobUnavailable => ("JOB_UNAVAILABLE", "error.job_unavailable"),
+            ErrorCode::JobFailed => ("JOB_FAILED", "error.job_failed"),
+            ErrorCode::JobInterrupted => ("JOB_INTERRUPTED", "error.job_interrupted"),
         };
         let correlation_id = format!(
             "ipc-{}",
@@ -61,7 +71,7 @@ impl AppError {
             correlation_id,
             "ModHub operation failed"
         );
-        let retryable = matches!(code, ErrorCode::SettingsReadFailed);
+        let retryable = matches!(code, ErrorCode::SettingsReadFailed | ErrorCode::JobCapacity);
         Self {
             code,
             message_key,

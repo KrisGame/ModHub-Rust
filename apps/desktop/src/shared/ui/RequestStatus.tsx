@@ -11,6 +11,13 @@ const messages: Record<AppError["message_key"], string> = {
   "error.settings_write_failed": "Не удалось сохранить тему.",
   "error.invalid_settings_response":
     "Ядро вернуло настройки в неожиданном формате.",
+  "error.job_not_found": "Задача больше недоступна.",
+  "error.job_capacity": "Дождитесь завершения активной задачи.",
+  "error.job_unavailable": "Фоновые задачи сейчас недоступны.",
+  "error.job_failed": "Фоновая задача завершилась с ошибкой.",
+  "error.job_interrupted": "Фоновая задача прервана.",
+  "error.invalid_job_response":
+    "Ядро вернуло данные задачи в неожиданном формате.",
   "error.ipc_unavailable": "Не удалось связаться с ядром.",
   "error.invalid_app_info": "Ядро вернуло сведения в неожиданном формате.",
   "error.ui_failure": "Не удалось отобразить содержимое.",

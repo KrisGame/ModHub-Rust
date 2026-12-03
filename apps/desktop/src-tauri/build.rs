@@ -5,6 +5,9 @@ fn main() {
             "get_app_info",
             "get_settings",
             "save_settings",
+            "list_jobs",
+            "get_job",
+            "cancel_job",
         ]));
     tauri_build::try_build(attributes).expect("failed to configure the ModHub application");
 }
