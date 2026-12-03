@@ -9,3 +9,5 @@
 **Решение.** Tauri 2, Rust stable/Cargo workspace, React, TypeScript strict, Vite, pnpm, SQLite/SQLx/FTS5, Tokio/Reqwest и Serde. Остальные библиотеки — по таблице §2. Typed IPC использует Specta при подтверждённой совместимости или документированные DTO с контрактными тестами.
 
 **Последствия.** E00 проверяет совместимые стабильные версии и фиксирует toolchain, Node/pnpm и lockfiles. Первые проверки направлены на Windows x64, поддержку других ОС подтверждает тестовая матрица.
+
+**Версии MH-E00-01.** Rust 1.100.1, Tauri runtime/API/CLI 2.13.0 и tauri-build 2.8.0, React 19.3.1, TypeScript 5.9.3, Vite 8.4.0, pnpm 11.25.0. Frontend совместим с проверенными ветками Node LTS 24 и 26, CI использует 26.13.1. TypeScript и ESLint согласованы по peer dependencies. Vite 8.4.0 выбран с сохранением стандартной задержки доверия pnpm. Serde DTO, проверка типов ответа в TS и контрактные тесты достаточны для одной команды IPC. [Контракт](../API_CONTRACTS.md).

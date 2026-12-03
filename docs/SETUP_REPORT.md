@@ -124,3 +124,20 @@ SHA-256 ТЗ до и после PRE-03 — `B3DF36FA91E128F23256AD9AD35CFAE7BD96
 - **Следующая задача — MH-E00-01.** Согласовать зависимости и зафиксировать воспроизводимый workspace с первым нативным окном. Следом идут typed IPC и итоговые gates E00. [План Foundation](TASKS.md#e00-foundation)
 
 SHA-256 ТЗ до и после аудита — `B3DF36FA91E128F23256AD9AD35CFAE7BD96AAAD5C8BBA7A438D00FEFA0C2FA3`.
+
+## MH-E00-01
+
+Приёмка завершена 3 декабря 2026 года. Первый срез Foundation. Источник границ и версий — [ADR 0001](adr/0001-technology-stack.md) и [контракт IPC](API_CONTRACTS.md).
+
+| Статус | Проверка | Фактический результат |
+|---|---|---|
+| VERIFIED | Зависимости | `cargo fetch --locked --target x86_64-pc-windows-msvc` и сборки на установленном Rust 1.100.1. pnpm 11.25.0 выполнил offline frozen install в изолированной папке без `node_modules`. Lockfile совпал побайтно. Исключение из задержки доверия pnpm удалено выбором Vite 8.4.0 |
+| VERIFIED | Нативные сборка и запуск | `just build` собрал PE AMD64 размером 9 003 520 байт для Windows x64 без установщика. Запущены executable с вшитым UI и отдельное окно через `just dev`. Обе сессии открыли нативное окно ModHub |
+| VERIFIED | Реальный IPC и визуальный smoke | В обеих сессиях WebView2 отобразил `ModHub`, `0.1.0`, `Windows`, `x86_64` после настоящего IPC. При 800 × 560 CSS-пикселях release-экран показал все поля без горизонтального переполнения. Скриншот WebView2 сохранён в игнорируемой папке `.modhub` |
+| VERIFIED | Q2 | Rustfmt, Clippy, Cargo check, один Rust-тест, TypeScript, ESLint, Prettier, три Vitest-теста и production build прошли. Rust-тест подтвердил политику Tauri для `main` и отказ для `other`. Vitest проверил валидный ответ, неверную форму и транспортный отказ. Итог `quality-feature` равен 3 из-за отложенного E2E |
+| VERIFIED | Инфраструктура и Git | `ci-check` проверил PowerShell, Markdown, TOML, YAML, три активных workflow, три неактивных шаблона и спецификацию. Gitleaks проверил рабочее дерево, индекс и историю. Отдельная проверка в изолированной папке подтвердила код 1 из `just` при ошибке синтаксиса PowerShell |
+| VERIFIED | Аудит зависимостей | RustSec и npm Audit вернули 0. RustSec сообщил предупреждение `RUSTSEC-2026-0543` о неподдерживаемом транзитивном `chrono 0.4.45`. Исправленная версия отсутствует |
+| CONFIGURED | CI | Rust и Frontend workflows активированы и проверены actionlint. Frontend workflow включает сборку Windows executable Tauri. Локальный `ci-check` прошёл в отдельном снимке исходников без `node_modules` и `dist` |
+| DEFERRED | Будущие проверки | Hosted CI ожидает remote. Playwright E2E, benchmark, cargo-deny, другие платформы, подпись и установщик остаются для следующих срезов |
+
+SHA-256 ТЗ совпадает с исходным. Следующая задача — MH-E00-02 по отдельному заданию владельца.

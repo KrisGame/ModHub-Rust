@@ -6,12 +6,12 @@
 
 ## Условия активации
 
+Rust и Frontend CI активированы для MH-E00-01. Rust job использует toolchain из репозитория и запускает fmt, check, Clippy и unit tests. Frontend job ставит Node 26.13.1 и pnpm 11.25.0, использует frozen lockfile, выполняет typecheck, lint, format и Vitest, затем собирает Windows executable Tauri без установщика. Infrastructure CI проверяет инфраструктуру без установки продуктовых пакетов.
+
 Черновики job в [workflows](ci-templates/) хранятся вне каталога исполняемых workflows. Перед переносом добавь установку инструментов и платформенные prerequisites, подтверди имена команд из манифестов и запусти локальные и hosted проверки с фактическими входами.
 
 | Workflow | Входы и момент | Триггер и политика |
 |---|---|---|
-| Rust | E00 workspace, Cargo.lock, rustfmt/Clippy, Nextest, RustSec, согласованный deny.toml | PR/main. Сначала Windows, frozen/locked зависимости и doctests отдельной командой |
-| Frontend | E00 реальные package scripts, зафиксированные менеджер и pnpm-lock.yaml | PR/main. Frozen install, typecheck, ESLint, Prettier, Vitest и build |
 | E2E | E01 сценарии Playwright, test bridge, скриншоты и axe. Нативный job после локального пилота и OS/WebView prerequisites | Затронутые UI/IPC PR и main, расширенный набор по dispatch. Хранить очищенные отчёты и screenshot diff 7 дней |
 | Cross-platform | E00+ подтверждённые dependencies, сборки и smoke на целевых Windows/Linux/macOS | Windows на PR. Linux/macOS отдельным ручным запуском и перед релизом, по изменениям платформенного кода при необходимости |
 | Release | E13+ bundle, тест обновления и миграций, issuer, приватные signing credentials, владельцем согласованы выпуск и лицензия | Только ручной запуск или утверждённый tag. Protect production environment и отделить PR/тестовую подпись. Автопубликация выключена |

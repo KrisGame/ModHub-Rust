@@ -4,7 +4,8 @@ param(
     [Parameter(Mandatory)]
     [ValidateSet('doctor', 'status', 'context', 'verify', 'bootstrap', 'check', 'agents', 'skills', 'agent-check',
         'dev', 'test', 'test-rust', 'test-ui', 'lint', 'format', 'build', 'audit', 'e2e', 'benchmark',
-        'quality', 'quality-quick', 'quality-feature', 'quality-critical', 'secrets-check', 'ci-check')]
+        'quality', 'quality-quick', 'quality-feature', 'quality-critical', 'secrets-check', 'ci-check',
+        'infra-lint', 'infra-format')]
     [string]$Command
 )
 
@@ -209,17 +210,20 @@ function Invoke-Bootstrap {
         return 2
     }
     if ($hasFrontend) {
-        $lockMode = if (Test-Path -LiteralPath 'pnpm-lock.yaml' -PathType Leaf) { '--frozen-lockfile' } else { '--no-frozen-lockfile' }
-        & $pnpmName install $lockMode | Out-Host
-        if ($LASTEXITCODE -ne 0) { throw 'pnpm install failed.' }
+        Invoke-CheckedCommand $pnpmName @('install', '--frozen-lockfile', '--strict-peer-dependencies')
     }
     if ($hasRust) {
-        $fetchArgs = @('fetch')
-        if (Test-Path -LiteralPath 'Cargo.lock' -PathType Leaf) { $fetchArgs += '--locked' }
-        & cargo @fetchArgs | Out-Host
-        if ($LASTEXITCODE -ne 0) { throw 'cargo fetch failed.' }
+        Invoke-CheckedCommand 'cargo' @('fetch', '--locked')
     }
     return 0
+}
+
+function Invoke-CheckedCommand {
+    param([string]$Program, [string[]]$Arguments)
+    & $Program @Arguments | Out-Host
+    if ($LASTEXITCODE -ne 0) {
+        throw "$Program $($Arguments -join ' ') exited with code $LASTEXITCODE."
+    }
 }
 
 function Get-ProjectPython {
@@ -339,38 +343,74 @@ try {
         'bootstrap' { $exitCode = Invoke-Bootstrap }
         'check' {
             Invoke-Verification
-            if ($hasRust -or $hasFrontend) {
-                Write-Host 'DEFERRED product checks: connect the implemented product checks in the owning stage.'
-                $exitCode = 2
-            } else {
-                Write-Host 'VERIFIED infrastructure only. Product manifests are absent.'
-            }
+            if ($hasRust) { Invoke-CheckedCommand 'cargo' @('check', '--workspace', '--locked') }
+            if ($hasFrontend) { Invoke-CheckedCommand $pnpmName @('run', 'typecheck') }
+            if ($hasRust -or $hasFrontend) { Write-Host 'VERIFIED product compilation and typecheck for present manifests.' }
         }
-        'lint' { $exitCode = Invoke-QualityLint }
-        'format' {
+        'infra-lint' { $exitCode = Invoke-QualityLint }
+        'infra-format' {
             $null = @(git diff --check HEAD -- 2>&1)
             if ($LASTEXITCODE -ne 0) { throw 'Git whitespace validation failed in the working tree.' }
             $null = @(git diff --cached --check -- 2>&1)
             if ($LASTEXITCODE -ne 0) { throw 'Git whitespace validation failed in the index.' }
             $exitCode = Invoke-ProjectPython 'quality_check.py' 'format'
         }
+        'lint' {
+            $exitCode = Invoke-QualityChecks @('infra-lint')
+            if ($hasRust) {
+                Invoke-CheckedCommand 'cargo' @('clippy', '--workspace', '--all-targets', '--locked', '--', '-D', 'warnings')
+            }
+            if ($hasFrontend) { Invoke-CheckedCommand $pnpmName @('run', 'lint') }
+        }
+        'format' {
+            $exitCode = Invoke-QualityChecks @('infra-format')
+            if ($hasRust) { Invoke-CheckedCommand 'cargo' @('fmt', '--all', '--', '--check') }
+            if ($hasFrontend) { Invoke-CheckedCommand $pnpmName @('run', 'format:check') }
+        }
+        'test-rust' {
+            if ($hasRust) {
+                Invoke-CheckedCommand 'cargo' @('test', '--workspace', '--locked')
+            } else {
+                Write-Host 'DEFERRED test-rust: Cargo workspace is absent.'
+                $exitCode = 2
+            }
+        }
+        'test-ui' {
+            if ($hasFrontend) {
+                Invoke-CheckedCommand $pnpmName @('run', 'test')
+            } else {
+                Write-Host 'DEFERRED test-ui: desktop package is absent.'
+                $exitCode = 2
+            }
+        }
+        { $_ -in @('dev', 'build') } {
+            if ($hasRust -and $hasFrontend) {
+                $script = if ($Command -eq 'dev') { 'dev' } else { 'build:desktop' }
+                Invoke-CheckedCommand $pnpmName @('run', $script)
+            } else {
+                Write-Host "DEFERRED ${Command}: desktop manifests are absent."
+                $exitCode = 2
+            }
+        }
         'secrets-check' { $exitCode = Invoke-ProjectPython 'quality_check.py' 'secrets' }
         'test' { $exitCode = Invoke-QualityChecks @('verify', 'agent-check', 'test-rust', 'test-ui') }
         'audit' {
             $exitCode = Invoke-QualityChecks @('secrets-check')
-            Write-Host 'DEFERRED dependency audit: connect Cargo/pnpm audit and license policy at E00.'
+            if ($hasRust) { Invoke-CheckedCommand 'cargo' @('audit', '--file', 'Cargo.lock') }
+            if ($hasFrontend) { Invoke-CheckedCommand $pnpmName @('audit', '--audit-level', 'high') }
+            Write-Host 'DEFERRED cargo deny: dependency license and source policy is pending.'
             if ($exitCode -eq 0) { $exitCode = 3 }
         }
         { $_ -in @('quality', 'quality-quick') } {
             $exitCode = Invoke-QualityChecks @('lint', 'format')
         }
         'quality-feature' {
-            $exitCode = Invoke-QualityChecks @('quality-quick', 'test-rust', 'test-ui', 'build', 'e2e')
+            $exitCode = Invoke-QualityChecks @('quality-quick', 'check', 'test-rust', 'test-ui', 'build', 'e2e')
         }
         'quality-critical' {
             $exitCode = Invoke-QualityChecks @('quality-feature', 'audit', 'benchmark')
         }
-        'ci-check' { $exitCode = Invoke-QualityChecks @('quality-quick', 'secrets-check') }
+        'ci-check' { $exitCode = Invoke-QualityChecks @('infra-lint', 'infra-format', 'secrets-check') }
         default {
             Write-Host "DEFERRED $Command. Activate the product recipe at its documented stage."
             $exitCode = 2

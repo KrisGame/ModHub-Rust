@@ -1,2 +1,5 @@
 packages:
   - apps/desktop
+enableGlobalVirtualStore: false
+ignoreScripts: true
+verifyDepsBeforeRun: error

@@ -1,5 +1,7 @@
 * text=auto
 /.gitattributes text eol=lf
+/.gitignore text eol=lf
+/Cargo.lock text eol=lf
 *.md text eol=lf
 # Preserve the owner's exact specification bytes.
 /MODHUB_SPEC.md -text !eol diff
@@ -10,6 +12,9 @@
 *.rs text eol=lf
 *.ts text eol=lf
 *.tsx text eol=lf
+*.js text eol=lf
+*.css text eol=lf
+*.html text eol=lf
 *.ps1 text eol=lf
 *.psd1 text eol=lf
 scripts/*.py text eol=lf

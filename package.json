@@ -1,0 +1,15 @@
+{
+  "name": "modhub",
+  "private": true,
+  "packageManager": "pnpm@11.25.0",
+  "engines": { "node": "^24.22.3 || ^26.13.1" },
+  "scripts": {
+    "dev": "pnpm --filter @modhub/desktop run desktop:dev",
+    "build": "pnpm --filter @modhub/desktop run build",
+    "build:desktop": "pnpm --filter @modhub/desktop run desktop:build",
+    "lint": "pnpm --filter @modhub/desktop run lint",
+    "typecheck": "pnpm --filter @modhub/desktop run typecheck",
+    "format:check": "pnpm --filter @modhub/desktop run format:check",
+    "test": "pnpm --filter @modhub/desktop run test"
+  }
+}

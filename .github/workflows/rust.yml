@@ -1,4 +1,3 @@
-# INACTIVE TEMPLATE — see docs/CI.md for prerequisites.
 name: Rust CI
 on:
   pull_request:
@@ -20,11 +19,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # E00: install the selected toolchain, rustfmt, Clippy, Nextest, audit and deny.
+      - run: rustup show
       - run: cargo fmt --all -- --check
       - run: cargo check --workspace --locked
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo nextest run --workspace --locked
-      - run: cargo test --workspace --locked --doc
-      - run: cargo audit --file Cargo.lock
-      - run: cargo deny --locked check
+      - run: cargo test --workspace --locked

@@ -1,0 +1,6 @@
+{
+  "identifier": "main",
+  "description": "Allow the bundled ModHub view to read application information.",
+  "windows": ["main"],
+  "permissions": ["allow-get-app-info"]
+}

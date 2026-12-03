@@ -31,4 +31,4 @@ secrets-check: (_run "secrets-check")
 ci-check: (_run "ci-check")
 
 _run command:
-    & './scripts/modhub.ps1' -Command '{{command}}'; exit $LASTEXITCODE
+    pwsh -NoProfile -NonInteractive -File './scripts/modhub.ps1' -Command '{{command}}'; exit $LASTEXITCODE

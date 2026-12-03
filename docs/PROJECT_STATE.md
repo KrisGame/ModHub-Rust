@@ -2,11 +2,11 @@
 
 ## Current stage
 
-PRE-05 завершён. Следующий продуктовый этап — E00 Foundation.
+E00 Foundation. MH-E00-01 завершён, последующие срезы ожидают отдельных заданий.
 
 ## Current task
 
-MH-E00-01 — собрать воспроизводимый workspace и запустить первое нативное окно после отдельного задания владельца.
+MH-E00-02 — развить оболочку Foundation и общее представление ошибок по отдельному заданию владельца.
 
 ## Completed
 
@@ -15,7 +15,7 @@ MH-E00-01 — собрать воспроизводимый workspace и зап�
 - PRE-03. Добавлены 22 Skills, восемь ролей, конфигурация Codex и документационных MCP, команды агентной инфраструктуры. Первоначальный коммит PRE-02 создан.
 - PRE-04. Добавлены Quality Gates Q1–Q3, проверки конфигураций и секретов, Infrastructure CI и условия активации пяти будущих workflows. Подтверждены локальные команды и распространение ошибок.
 - PRE-05. Проверены среда, восстановление контекста, согласованность документации и безопасность репозитория. Подготовлена декомпозиция E00. Решение — GO WITH LIMITATIONS.
-- Product scope. Исходники приложения, база, Tauri IPC и живые интеграции отсутствуют. Все продуктовые этапы запланированы.
+- MH-E00-01. Один Cargo crate и один React/Vite пакет с lockfiles. Первое окно Tauri выводит реальные данные `get_app_info`. Команда доступна локальному WebView главного окна. Применимые Rust и frontend рецепты, CI и тесты подключены.
 
 ## In progress
 
@@ -23,7 +23,7 @@ MH-E00-01 — собрать воспроизводимый workspace и зап�
 
 ## Next recommended task
 
-MH-E00-01 по отдельному заданию владельца. Подтвердить совместимый набор стабильных версий и собрать первое окно Tauri на Windows x64. [План E00](TASKS.md#e00-foundation).
+MH-E00-02 по отдельному заданию владельца. Довести оболочку и общее представление ошибок, сохранив проверенный контракт первой команды. [План E00](TASKS.md#e00-foundation).
 
 ## Architecture decisions
 
@@ -31,15 +31,15 @@ MH-E00-01 по отдельному заданию владельца. Подт�
 
 ## Validation results
 
-Подтверждены MSVC linking smoke, SDK, наличие WebView2, QOL, Quality Gates, Gitleaks и SHA-256 ТЗ. Чистая установка продуктовых зависимостей и Tauri smoke ждут E00. [Отчёт PRE-05](SETUP_REPORT.md#pre-05).
+Подтверждены чистая frozen-установка, locked Cargo, применимые проверки Q2, тест доступа IPC и dev/release smoke в Windows WebView2. Q2 вернул 3 за счёт отложенного E2E. [Результаты MH-E00-01](SETUP_REPORT.md#mh-e00-01).
 
 ## Known issues
 
-Локальный профиль задаёт Rustup/Cargo, кеши и лимиты. В старом сеансе для `just` может потребоваться полный путь. Доступ к официальным реестрам в песочнице требует разрешения сети. Если Git сообщает о другом владельце папки, используй [процедуру для Git в песочнице](DEVELOPMENT.md#доступ-git-в-песочнице).
+Локальный профиль задаёт Rustup/Cargo, кеши и лимиты. Для реестров в песочнице требуется разрешение сети. RustSec предупреждает о неподдерживаемой транзитивной зависимости `chrono 0.4.45`. [Результаты проверки](SETUP_REPORT.md#mh-e00-01).
 
 ## Blockers
 
-Технических блокеров для начала локального E00 не выявлено. Старт требует отдельного задания владельца. Hosted CI и настройки GitHub ожидают remote.
+Следующий срез требует отдельного задания владельца. Hosted CI и настройки GitHub ожидают remote. E2E, SQLite, провайдеры, игровые профили, auth и установка контента ожидают соответствующих этапов.
 
 ## Relevant files
 
@@ -47,7 +47,8 @@ MH-E00-01 по отдельному заданию владельца. Подт�
 - [ARCHITECTURE.md](ARCHITECTURE.md), [ADR](adr/README.md), [DEVELOPMENT.md](DEVELOPMENT.md) и [RESOURCE_PROFILE.md](RESOURCE_PROFILE.md).
 - [AGENT_INFRASTRUCTURE.md](AGENT_INFRASTRUCTURE.md), [SKILLS_INDEX.md](SKILLS_INDEX.md) и [MCP_SETUP.md](MCP_SETUP.md).
 - [QUALITY_GATES.md](QUALITY_GATES.md), [TESTING.md](TESTING.md), [CI.md](CI.md) и [SECURITY_ENGINEERING.md](SECURITY_ENGINEERING.md).
+- [Контракт IPC](API_CONTRACTS.md) и [запуск Foundation](DEVELOPMENT.md#запуск-foundation).
 
 ## Session handoff
 
-Запусти `just context` или PowerShell-эквивалент. Сверь MH-E00-01, [§26.1 ТЗ](../MODHUB_SPEC.md?plain=1#L688) и [результаты PRE-05](SETUP_REPORT.md#pre-05).
+Запусти `just context` или PowerShell-эквивалент. Сверь MH-E00-02, [§26.1 ТЗ](../MODHUB_SPEC.md?plain=1#L688) и [результаты MH-E00-01](SETUP_REPORT.md#mh-e00-01).

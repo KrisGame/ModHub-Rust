@@ -36,4 +36,4 @@ Local Environments настраиваются в Codex Desktop. Открой н�
 | Verify | `pwsh -NoProfile -File ./scripts/modhub.ps1 -Command verify` |
 | Agent Check | `pwsh -NoProfile -File ./scripts/modhub.ps1 -Command agent-check` |
 
-`test` и `audit` уже выполняют инфраструктурные проверки и сообщают о частичном результате. Действия для запуска, сборки и E2E имеют смысл после активации продуктовых рецептов. Файл окружения создаётся приложением через UI. [Local Environments](https://learn.chatgpt.com/docs/environments/local-environment)
+Для запуска и сборки можно добавить действия по тому же шаблону с `-Command dev` и `-Command build`. Рецепт `test` включает Rust и Vitest. E2E ожидает отдельного стенда. Файл окружения создаётся приложением через UI. [Local Environments](https://learn.chatgpt.com/docs/environments/local-environment)

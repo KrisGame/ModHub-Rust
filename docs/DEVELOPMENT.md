@@ -13,25 +13,33 @@
 | `just status` | Показывает этап, задачу, блокеры и Git porcelain status. |
 | `just context` | Печатает короткие поля состояния и ссылки на нужные файлы. |
 | `just verify` | Проверяет обязательные файлы, синтаксис PowerShell, настройки, ссылки индекса и SHA-256 ТЗ. |
-| `just bootstrap` | При наличии манифестов запускает pnpm install и/или cargo fetch. Использует lockfiles, если они уже созданы. Без манифестов возвращает DEFERRED. |
-| `just check` | Сейчас проверяет инфраструктуру. Когда появятся манифесты, явно просит подключить продуктовые проверки. |
+| `just bootstrap` | Установка frontend по frozen lockfile и `cargo fetch --locked`. |
+| `just check` | Проверяет инфраструктуру, `cargo check --workspace --locked` и TypeScript. |
 | `just agents` | Показывает восемь проектных определений ролей и их назначение. |
 | `just skills` | Показывает каталог Skills и результаты структурной проверки. |
 | `just agent-check` | Проверяет Skills, TOML, ссылки и признаки приватных данных локально. |
-| `just lint` | Проверяет базовую инфраструктуру, синтаксис PowerShell, Markdown-ссылки, YAML/TOML, Skills, роли и workflow через actionlint. |
-| `just format` | Проверяет Git whitespace и форматирование файлов инфраструктуры без записи. |
+| `just lint` | Проверяет синтаксис PowerShell, Markdown-ссылки, YAML/TOML, Skills, роли, workflow через actionlint, Clippy и ESLint. |
+| `just format` | Проверяет Git whitespace, форматирование инфраструктуры, rustfmt и Prettier без записи. |
 | `just test` | Запускает `verify`, `agent-check`, `test-rust` и `test-ui`. |
-| `just test-rust/test-ui/e2e/benchmark` | Продуктовые проверки. DEFERRED до активации соответствующего стенда. |
+| `just test-rust/test-ui` | Проверяет контракт и границу IPC через Cargo и Vitest. |
+| `just e2e/benchmark` | DEFERRED до появления соответствующего стенда. |
 | `just secrets-check` | Локальный Gitleaks на Git-видимых рабочих файлах, индексе и полной истории. |
-| `just audit` | Сканирование секретов и будущий аудит зависимостей. |
-| `just quality/quality-quick` | Q1 инфраструктуры. `lint` и `format`. |
+| `just audit` | Gitleaks, RustSec и npm Audit. Политика cargo-deny остаётся DEFERRED. |
+| `just quality/quality-quick` | Q1. `lint` и `format`. |
 | `just quality-feature/quality-critical` | Q2 и Q3. Добавляют продуктовые проверки, а для Q3 также аудит и benchmark. |
 | `just ci-check` | Инфраструктурный Q1 и проверка секретов. Эквивалент workflow. |
-| `just dev/build` | DEFERRED до подключения реального продукта. |
+| `just dev` | Запускает Vite на loopback и нативное окно Tauri. |
+| `just build` | Встраивает production frontend в релизный executable Tauri без сборки установщика. |
 
 Коды завершения — `0` VERIFIED, `1` FAILED или BLOCKED, `2` полностью DEFERRED, `3` часть проверок прошла и часть DEFERRED. Сообщение команды указывает причину. Неподдерживаемые параметры PowerShell возвращают ошибку.
 
 Три команды агентной инфраструктуры используют Python 3.11+ и его стандартную библиотеку. Они не запускают дочерних агентов и не обращаются к MCP. Для фактического состояния Codex см. [проектные настройки и быстрые действия](AGENT_INFRASTRUCTURE.md).
+
+## Запуск Foundation
+
+Для Windows x64 нужны MSVC C++ Build Tools, Windows SDK и WebView2. Версии Rust и pnpm закреплены в проекте. Сначала выполни `just bootstrap`, затем `just dev`. После `just build` запусти `./target/release/modhub.exe` из PowerShell. Если используется другой `CARGO_TARGET_DIR`, executable лежит в его каталоге `release`. Нативная release-сборка не требует Vite. Для сборки только web UI используй `pnpm run build`.
+
+Если Rust 1.100.1 уже установлен под именем `stable-x86_64-pc-windows-msvc`, можно переиспользовать его в текущем PowerShell. После проверки через `rustc +stable --version` задай `$env:RUSTUP_TOOLCHAIN = 'stable-x86_64-pc-windows-msvc'`. При другой версии используй закреплённый toolchain из `rust-toolchain.toml`. После загрузки зависимостей можно проверить кеш через `cargo test --workspace --locked --offline`.
 
 Прямой запуск из любой папки
 
