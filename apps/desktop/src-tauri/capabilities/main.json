@@ -9,6 +9,8 @@
     "allow-list-jobs",
     "allow-get-job",
     "allow-cancel-job",
+    "allow-start-catalog-search",
+    "allow-cancel-catalog-search",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]

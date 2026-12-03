@@ -1,4 +1,5 @@
 :root {
+  scrollbar-gutter: stable;
   color-scheme: light dark;
   font-family: system-ui, sans-serif;
   --canvas: light-dark(#f5f8fa, #10161c);
@@ -109,6 +110,86 @@ dl {
 .version {
   color: var(--muted);
   font-variant-numeric: tabular-nums;
+}
+
+.catalog {
+  display: grid;
+  gap: 0.65rem;
+}
+
+.catalog > input {
+  width: 100%;
+  padding: 0.5rem 0.7rem;
+  border: 1px solid var(--border);
+  border-radius: 0.35rem;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+}
+
+.catalog-sources {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1rem;
+  margin: 0;
+  padding: 0.25rem 0.65rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 0.35rem;
+}
+
+.catalog-statuses,
+.catalog-results {
+  display: grid;
+  gap: 0.5rem;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.catalog-statuses {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  grid-auto-rows: 9.5rem;
+}
+
+.catalog-statuses > li {
+  min-width: 0;
+  overflow: auto;
+  padding: 0.4rem 0.65rem;
+  border: 1px solid var(--border);
+  border-radius: 0.35rem;
+}
+
+.catalog-statuses > li > span,
+.catalog-card > span {
+  display: block;
+  color: var(--muted);
+}
+
+.catalog-statuses .request-state {
+  padding: 0;
+}
+
+.catalog-card {
+  height: 7rem;
+  min-width: 0;
+  padding: 0.5rem 0.75rem;
+}
+
+.catalog-card h2 {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 1rem;
+}
+
+.catalog-card p {
+  display: -webkit-box;
+  overflow: hidden;
+  margin: 0.25rem 0 0;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 
 dl div {

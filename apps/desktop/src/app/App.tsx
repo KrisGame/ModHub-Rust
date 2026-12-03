@@ -7,6 +7,7 @@ import { ErrorState, LoadingState } from "../shared/ui/RequestStatus";
 import { useRequest } from "../shared/ui/useRequest";
 import { AppShell } from "./AppShell";
 import { SettingsForm } from "./SettingsForm";
+import { CatalogPage } from "./CatalogPage";
 import { LocaleProvider, useTranslate } from "../shared/i18n/LocaleProvider";
 import { systemLocale } from "../shared/i18n/locale";
 
@@ -113,6 +114,7 @@ export function App() {
     <LocaleProvider locale={locale}>
       <AppShell theme={settings?.theme}>
         {(page) => {
+          if (page === "catalog") return <CatalogPage />;
           if (page !== "settings")
             return <AppInfoPanel overview={page === "overview"} />;
           if (readError && readError.code !== "SETTINGS_INVALID") {

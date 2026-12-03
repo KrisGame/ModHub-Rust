@@ -63,3 +63,12 @@ Rust возвращает `INVALID_REQUEST` и `error.invalid_request` для л
 Доступ имеет локальный WebView окна `main`. Rust запускает задачи внутри приложения и выдаёт UUID v4. Некорректный запрос даёт `INVALID_REQUEST`, отсутствующий или вытесненный идентификатор даёт `JOB_NOT_FOUND`. Снимок содержит `id`, `started_at`, `updated_at`, `state` и `progress`. Время передаётся в миллисекундах Unix. `state.status` принимает `running`, `cancelling`, `succeeded`, `failed` или `cancelled`. При `failed` передаётся безопасный `state.error`. Прогресс принимает `{ kind: "indeterminate" }` или `{ kind: "determinate", percent }`, где `percent` — целое от 0 до 100.
 
 Событие `job.changed` из ТЗ передаётся под именем `job:changed` из-за допустимого набора символов Tauri. Событие содержит `schema_version: 1`, возрастающий `sequence` процесса, `timestamp`, `entity_id`, один снимок `job` и `evicted_id` при вытеснении завершённой задачи, иначе `null`. Клиент сначала подписывается, затем запрашивает `list_jobs`, отбрасывает события до номера снимка включительно и при разрыве последовательности снова запрашивает снимок. После перезапуска снимок отражает задачи нового процесса. При размонтировании клиент снимает подписку. Capability выдаёт разрешения подписки и отписки Tauri локальному окну `main`. [Tauri capabilities](https://v2.tauri.app/security/capabilities/).
+
+## Поиск каталога
+
+| Команда | Аргументы | Результат |
+|---|---|---|
+| `start_catalog_search` | `{ query: { requestId, query, sources }, channel }` | Подтверждение постановки и частичные результаты по каналу Tauri |
+| `cancel_catalog_search` | `{ requestId }` | Идемпотентная отмена текущего запроса по UUID |
+
+Доступ имеет локальный WebView окна `main`. Запрос содержит UUID v4, непустой текст до 512 байт и уникальные источники `modrinth`, `curseforge`, `local`. Событие содержит `request_id`, `source` и `status`. Для `ready` передаётся список `projects` из максимум 12 карточек с `id: { source, id }`, `title` и `summary` (строка или `null`). Пустой список обозначает пустую выдачу. `unavailable` обозначает отключённый или незарегистрированный источник. `error` содержит безопасный `AppError`. React отслеживает загрузку для каждого выбранного источника и отбрасывает обновления старых UUID.

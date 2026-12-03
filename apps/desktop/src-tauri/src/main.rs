@@ -2,6 +2,8 @@
 
 mod app_info;
 mod app_paths;
+mod catalog;
+mod catalog_ipc;
 mod jobs_ipc;
 mod settings_ipc;
 mod storage;
@@ -22,7 +24,9 @@ fn with_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builde
         settings_ipc::save_settings,
         jobs_ipc::list_jobs,
         jobs_ipc::get_job,
-        jobs_ipc::cancel_job
+        jobs_ipc::cancel_job,
+        catalog_ipc::start_catalog_search,
+        catalog_ipc::cancel_catalog_search
     ])
 }
 
@@ -80,6 +84,7 @@ fn main() {
             let jobs = JobManager::new();
             let events = forward_job_events(app.handle(), &jobs);
             app.manage(jobs);
+            app.manage(catalog::Catalog::new(None));
             app.manage(Shutdown {
                 phase: AtomicU8::new(0),
                 events,
@@ -104,6 +109,7 @@ fn main() {
                 }
                 let app = app.clone();
                 tauri::async_runtime::spawn(async move {
+                    app.state::<catalog::Catalog>().shutdown().await;
                     drain_jobs_and_close_storage(
                         app.state::<JobManager>().inner(),
                         app.state::<StorageState>().inner(),
@@ -148,6 +154,49 @@ mod tests {
 
     fn app_info_request() -> InvokeRequest {
         request("get_app_info", serde_json::json!({}))
+    }
+
+    #[test]
+    fn catalog_ipc_validates_payload_and_scope() {
+        use serde_json::json;
+        use tauri::Manager;
+
+        let root = tempfile::tempdir().unwrap();
+        let app = super::with_commands(mock_builder())
+            .build(tauri::generate_context!())
+            .unwrap();
+        app.manage(super::catalog::Catalog::new(None));
+        let window = |label| {
+            WebviewWindowBuilder::new(&app, label, WebviewUrl::default())
+                .data_directory(root.path().join(label))
+                .build()
+                .unwrap()
+        };
+        let main = window("main");
+        let other = window("other");
+        let id = uuid::Uuid::new_v4();
+        let start = json!({
+            "query": {"requestId":id, "query":"fixture", "sources":["modrinth","modrinth"]},
+            "channel":"__CHANNEL__:2"
+        });
+        let error =
+            get_ipc_response(&main, request("start_catalog_search", start.clone())).unwrap_err();
+        assert_eq!(error["code"], "INVALID_REQUEST");
+        assert!(!error.to_string().contains("fixture"));
+        let cancel = json!({"requestId":id});
+        assert!(get_ipc_response(&main, request("cancel_catalog_search", cancel.clone())).is_ok());
+        let mut valid = start;
+        valid["query"]["sources"] = json!(["local"]);
+        for (command, payload) in [
+            ("start_catalog_search", valid),
+            ("cancel_catalog_search", cancel),
+        ] {
+            assert!(get_ipc_response(&other, request(command, payload.clone())).is_err());
+            let mut remote = request(command, payload);
+            remote.url = "https://example.invalid".parse().unwrap();
+            assert!(get_ipc_response(&main, remote).is_err());
+        }
+        tauri::async_runtime::block_on(app.state::<super::catalog::Catalog>().shutdown());
     }
 
     #[test]

@@ -5,7 +5,7 @@ import type { Theme } from "../shared/ipc/settings";
 
 import { useTranslate } from "../shared/i18n/LocaleProvider";
 
-const pages = ["overview", "about", "settings"] as const;
+const pages = ["overview", "catalog", "about", "settings"] as const;
 
 type Page = (typeof pages)[number];
 
