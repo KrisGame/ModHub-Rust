@@ -5,7 +5,6 @@ use reqwest::Url;
 use super::*;
 
 mod dto;
-mod http;
 
 #[cfg(test)]
 mod tests;

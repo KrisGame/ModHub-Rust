@@ -1,9 +1,7 @@
-use std::io::{BufRead, BufReader, Write};
-use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
-use std::thread;
 
 use super::*;
+use crate::providers::http_fixture::{Reply, reply};
 use serde_json::{Value, json};
 
 const VERSION: &str =
@@ -11,57 +9,8 @@ const VERSION: &str =
 const PROJECT: &str = r#"{"id":"Proj0001","title":"Fixture","project_type":"future-kind","categories":["technology"],"additional_categories":["utility"],"license":{"id":"MIT","name":"MIT License"},"status":"approved","token":"discard-this-field"}"#;
 const SEARCH: &str = r#"{"offset":2,"limit":5,"total_hits":9,"hits":[{"project_id":"Proj0001","title":"Fixture","versions":["1.21.1"],"categories":["fabric"],"license":"MIT"}]}"#;
 
-type Reply = (u16, &'static str, String, Duration);
-
-fn reply(status: u16, headers: &'static str, body: impl Into<String>) -> Reply {
-    (status, headers, body.into(), Duration::ZERO)
-}
-
 fn server(replies: Vec<Reply>, timeout: Duration) -> (ModrinthProvider, Arc<Mutex<Vec<String>>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let base = Url::parse(&format!("http://{}/v2", listener.local_addr().unwrap())).unwrap();
-    let traffic = Arc::new(Mutex::new(Vec::new()));
-    let trace = traffic.clone();
-    listener.set_nonblocking(true).unwrap();
-    thread::spawn(move || {
-        let deadline = std::time::Instant::now() + Duration::from_secs(8);
-        for (status, headers, body, delay) in replies {
-            let mut socket = loop {
-                match listener.accept() {
-                    Ok((socket, _)) => break socket,
-                    Err(error)
-                        if error.kind() == std::io::ErrorKind::WouldBlock
-                            && std::time::Instant::now() < deadline =>
-                    {
-                        thread::sleep(Duration::from_millis(4))
-                    }
-                    _ => return,
-                }
-            };
-            socket
-                .set_read_timeout(Some(Duration::from_secs(1)))
-                .unwrap();
-            let mut buffered = BufReader::new(&mut socket);
-            let mut request = String::new();
-            loop {
-                let mut line = String::new();
-                if buffered.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
-                    break;
-                }
-                request.push_str(&line);
-            }
-            trace.lock().unwrap().push(request);
-            let _ = write!(
-                socket,
-                "HTTP/1.1 {status} Fixture\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n{headers}\r\n",
-                body.len()
-            );
-            thread::spawn(move || {
-                thread::sleep(delay);
-                let _ = socket.write_all(body.as_bytes());
-            });
-        }
-    });
+    let (base, traffic) = crate::providers::http_fixture::server(replies, "v2");
     (ModrinthProvider::with_base(base, timeout).unwrap(), traffic)
 }
 

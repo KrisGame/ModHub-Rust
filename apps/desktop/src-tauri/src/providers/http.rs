@@ -1,6 +1,6 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use reqwest::{Client, StatusCode, header::HeaderMap};
+use reqwest::{Client, StatusCode, Url, header::HeaderMap};
 use serde::de::DeserializeOwned;
 use tokio::{
     sync::{Mutex, Semaphore},
@@ -36,8 +36,16 @@ struct Limits {
 
 impl Transport {
     pub(super) fn new(base: Url, timeout: Duration) -> Result<Self, SourceError> {
+        Self::with_headers(base, timeout, HeaderMap::new())
+    }
+    pub(super) fn with_headers(
+        base: Url,
+        timeout: Duration,
+        headers: HeaderMap,
+    ) -> Result<Self, SourceError> {
         let client = Client::builder()
             .user_agent(USER_AGENT)
+            .default_headers(headers)
             .timeout(timeout)
             .connect_timeout(timeout.min(Duration::from_secs(3)))
             .https_only(base.scheme() == "https")
@@ -60,13 +68,32 @@ impl Transport {
         query: &[(&str, String)],
         cancel: &CancellationToken,
     ) -> Result<T, SourceError> {
+        self.request(path, query, None, cancel).await
+    }
+
+    pub(super) async fn post_lookup<T: DeserializeOwned>(
+        &self,
+        path: &[&str],
+        body: String,
+        cancel: &CancellationToken,
+    ) -> Result<T, SourceError> {
+        self.request(path, &[], Some(&body), cancel).await
+    }
+
+    async fn request<T: DeserializeOwned>(
+        &self,
+        path: &[&str],
+        query: &[(&str, String)],
+        body: Option<&str>,
+        cancel: &CancellationToken,
+    ) -> Result<T, SourceError> {
         with_cancellation(cancel, async {
             let mut url = self.base.clone();
             url.path_segments_mut()
                 .map_err(|_| SourceError::InvalidRequest)?
                 .extend(path);
             for attempt in 0..ATTEMPTS {
-                let result = self.attempt(&url, query).await;
+                let result = self.attempt(&url, query, body).await;
                 let delay = match &result {
                     Err(SourceError::RateLimited {
                         retry_after: Some(delay),
@@ -95,6 +122,7 @@ impl Transport {
         &self,
         url: &Url,
         query: &[(&str, String)],
+        body: Option<&str>,
     ) -> Result<T, SourceError> {
         // Serialize requests per adapter so the latest rate-limit header is
         // applied before the next request can consume quota.
@@ -117,7 +145,7 @@ impl Transport {
                 state.consecutive_failures = 0;
             }
         }
-        let result = self.send(url, query).await;
+        let result = self.send(url, query, body).await;
         let mut state = self.state.lock().await;
         match result {
             Err(SourceError::Timeout | SourceError::Unavailable) => {
@@ -135,10 +163,18 @@ impl Transport {
         &self,
         url: &Url,
         query: &[(&str, String)],
+        body: Option<&str>,
     ) -> Result<T, SourceError> {
-        let mut response = self
-            .client
-            .get(url.clone())
+        let request = match body {
+            Some(body) => self
+                .client
+                .post(url.clone())
+                .header("content-type", "application/json")
+                .body(body.to_owned()),
+            None => self.client.get(url.clone()),
+        };
+        let mut response = request
+            .header("accept", "application/json")
             .query(query)
             .send()
             .await

@@ -1,0 +1,17 @@
+{
+  "id": 880,
+  "modId": 100,
+  "gameId": 432,
+  "fileName": "fixture.jar",
+  "displayName": "Fixture release",
+  "fileDate": "2025-01-01T00:00:00Z",
+  "releaseType": 88,
+  "fileLength": 800,
+  "isAvailable": true,
+  "fileStatus": 4,
+  "downloadUrl": "https://edge.forgecdn.net/files/100/880/fixture.jar",
+  "gameVersions": ["1.21.1", "NeoForge", "future-loader"],
+  "sortableGameVersions": [{"gameVersion": "1.21.1", "gameVersionName": "1.21.1"}],
+  "hashes": [{"algo": 1, "value": "0123456789abcdef0123456789abcdef01234567"}, {"algo": 2, "value": "0123456789abcdef0123456789abcdef"}, {"algo": 99, "value": "opaque"}],
+  "dependencies": [{"modId": 101, "relationType": 3}, {"modId": 102, "relationType": 44}]
+}

@@ -89,3 +89,17 @@ just verify
 | `tests/fixtures/` | Тестовые этапы, синтетические или разрешённые минимальные данные |
 
 Для локальных коммитов используй согласованную Git-идентификацию. Настраивай её с областью `--local`, если нужна отдельная идентификация для этого репозитория.
+## Локальная проверка CurseForge
+
+Предоставь официальный ключ, выданный для проекта, через переменную окружения процесса. В PowerShell 7 можно ввести его локально без отображения и без записи значения в историю команд. Запускай проверку из того же терминала с настроенным Rust. `.env.example` служит перечнем переменных. Реальный `.env` игнорируется Git, автоматической загрузки файла в этом срезе нет.
+
+```powershell
+try {
+    $env:CURSEFORGE_API_KEY = Read-Host "CurseForge API key" -MaskInput
+    cargo test --workspace --locked --test provider_live curseforge_live -- --ignored --nocapture
+} finally {
+    Remove-Item Env:CURSEFORGE_API_KEY -ErrorAction SilentlyContinue
+}
+```
+
+Для отдельной проверки Modrinth используй `cargo test --workspace --locked --test provider_live modrinth_live -- --ignored --nocapture`. Обе проверки обращаются к официальным API только за метаданными. Для обычных тестов ключи не нужны.

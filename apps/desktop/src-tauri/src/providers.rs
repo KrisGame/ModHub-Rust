@@ -5,6 +5,10 @@ use tokio_util::sync::CancellationToken;
 
 use crate::error::{AppError, ErrorCode};
 
+pub mod curseforge;
+mod http;
+#[cfg(test)]
+mod http_fixture;
 mod model;
 pub mod modrinth;
 pub use model::*;
