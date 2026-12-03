@@ -155,6 +155,7 @@ button {
 }
 
 .theme-form select {
+  max-inline-size: 100%;
   padding: 0.4rem 0.6rem;
   border: 1px solid var(--border);
   border-radius: 0.35rem;

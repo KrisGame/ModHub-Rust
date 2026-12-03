@@ -3,9 +3,15 @@ import { createAppError, normalizeIpcError } from "./app-error";
 import type { IpcResult } from "./app-error";
 
 export type Theme = "system" | "light" | "dark";
+export type Language = "system" | "ru" | "en";
 
 export interface Settings {
   theme: Theme;
+  language: Language;
+}
+
+export function isLanguage(value: unknown): value is Language {
+  return value === "system" || value === "ru" || value === "en";
 }
 
 export function isTheme(value: unknown): value is Theme {
@@ -22,9 +28,14 @@ async function requestSettings(
       typeof response === "object" &&
       response !== null &&
       "theme" in response &&
-      isTheme(response.theme)
+      isTheme(response.theme) &&
+      "language" in response &&
+      isLanguage(response.language)
     ) {
-      return { ok: true, data: { theme: response.theme } };
+      return {
+        ok: true,
+        data: { theme: response.theme, language: response.language },
+      };
     }
     return { ok: false, error: createAppError("INVALID_SETTINGS_RESPONSE") };
   } catch (error) {

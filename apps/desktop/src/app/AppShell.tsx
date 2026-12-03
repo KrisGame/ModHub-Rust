@@ -1,34 +1,31 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { ErrorBoundary } from "../shared/ui/ErrorBoundary";
 import type { Theme } from "../shared/ipc/settings";
 
-const pages = [
-  { id: "overview", title: "Обзор" },
-  { id: "about", title: "О приложении" },
-  { id: "settings", title: "Настройки" },
-] as const;
+import { useTranslate } from "../shared/i18n/LocaleProvider";
+
+const pages = ["overview", "about", "settings"] as const;
 
 type Page = (typeof pages)[number];
 
 function currentPage(): Page {
-  return (
-    pages.find((page) => `#${page.id}` === window.location.hash) ?? pages[0]
-  );
+  return pages.find((page) => `#${page}` === window.location.hash) ?? pages[0];
 }
 
 export function AppShell({
   children,
   theme,
 }: {
-  children: (page: Page["id"]) => ReactNode;
+  children: (page: Page) => ReactNode;
   theme: Theme | undefined;
 }) {
+  const t = useTranslate();
   const [page, setPage] = useState(currentPage);
   const heading = useRef<HTMLHeadingElement>(null);
   const previous = useRef(page);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const root = document.documentElement;
     if (theme) root.dataset.theme = theme;
     return () => {
@@ -54,14 +51,14 @@ export function AppShell({
       <header className="shell-bar">
         <div className="shell-width shell-bar-inner">
           <span className="wordmark">ModHub</span>
-          <nav aria-label="Основная навигация">
+          <nav aria-label={t("navigation")}>
             {pages.map((item) => (
               <a
-                key={item.id}
-                href={`#${item.id}`}
-                aria-current={page.id === item.id ? "page" : undefined}
+                key={item}
+                href={`#${item}`}
+                aria-current={page === item ? "page" : undefined}
               >
-                {item.title}
+                {t(item)}
               </a>
             ))}
           </nav>
@@ -69,9 +66,9 @@ export function AppShell({
       </header>
       <main className="shell-width">
         <h1 ref={heading} tabIndex={-1}>
-          {page.title}
+          {t(page)}
         </h1>
-        <ErrorBoundary key={page.id}>{children(page.id)}</ErrorBoundary>
+        <ErrorBoundary key={page}>{children(page)}</ErrorBoundary>
       </main>
     </>
   );

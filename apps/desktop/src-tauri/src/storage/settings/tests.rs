@@ -3,6 +3,70 @@ use std::sync::Barrier;
 use tauri::async_runtime::block_on;
 
 use super::*;
+
+#[test]
+fn language_fallback_atomic_write_and_legacy_theme_update() {
+    let (_dir, paths) = fixture();
+    block_on(async {
+        let storage = Storage::open(&paths).await.unwrap();
+        let save = |theme, language| SettingsUpdate {
+            theme,
+            language: LanguageUpdate(language),
+        };
+        assert_eq!(
+            storage.settings().read().await.unwrap().language,
+            Language::System
+        );
+        sqlx::query("INSERT INTO settings (key, value_json) VALUES ('language', 'null')")
+            .execute(&storage.pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            storage.settings().read().await.unwrap().language,
+            Language::System
+        );
+        storage
+            .settings()
+            .save(save(Theme::Dark, Some(Language::Ru)))
+            .await
+            .unwrap();
+        storage.close().await;
+        let storage = Storage::open(&paths).await.unwrap();
+        assert_eq!(
+            storage.settings().read().await.unwrap(),
+            Settings {
+                theme: Theme::Dark,
+                language: Language::Ru
+            }
+        );
+        assert_eq!(
+            storage
+                .settings()
+                .save(save(Theme::Light, None))
+                .await
+                .unwrap()
+                .language,
+            Language::Ru
+        );
+        sqlx::query("CREATE TRIGGER reject_language BEFORE UPDATE ON settings WHEN NEW.key = 'language' BEGIN SELECT RAISE(ABORT, 'fixture'); END")
+            .execute(&storage.pool).await.unwrap();
+        assert!(
+            storage
+                .settings()
+                .save(save(Theme::Dark, Some(Language::En)))
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            storage.settings().read().await.unwrap(),
+            Settings {
+                theme: Theme::Light,
+                language: Language::Ru
+            }
+        );
+        storage.close().await;
+    });
+}
 use crate::{app_paths::AppPaths, storage::Storage};
 
 fn fixture() -> (tempfile::TempDir, AppPaths) {
@@ -31,7 +95,10 @@ fn defaults_are_read_without_writes_and_saved_theme_survives_reopen() {
         assert_eq!(count, 0);
         let saved = storage
             .settings()
-            .save(Settings { theme: Theme::Dark })
+            .save(SettingsUpdate {
+                theme: Theme::Dark,
+                language: LanguageUpdate::default(),
+            })
             .await
             .unwrap();
         assert_eq!(saved.theme, Theme::Dark);
@@ -76,8 +143,9 @@ fn invalid_values_are_preserved_until_a_valid_replacement_is_saved() {
         drop(connection);
         storage
             .settings()
-            .save(Settings {
+            .save(SettingsUpdate {
                 theme: Theme::Light,
+                language: LanguageUpdate::default(),
             })
             .await
             .unwrap();
@@ -93,8 +161,9 @@ fn commit_failure_rolls_back_theme_and_trigger_side_effects() {
         let storage = Storage::open(&paths).await.unwrap();
         storage
             .settings()
-            .save(Settings {
+            .save(SettingsUpdate {
                 theme: Theme::Light,
+                language: LanguageUpdate::default(),
             })
             .await
             .unwrap();
@@ -112,7 +181,10 @@ fn commit_failure_rolls_back_theme_and_trigger_side_effects() {
         assert_code(
             storage
                 .settings()
-                .save(Settings { theme: Theme::Dark })
+                .save(SettingsUpdate {
+                    theme: Theme::Dark,
+                    language: LanguageUpdate::default(),
+                })
                 .await
                 .unwrap_err(),
             "SETTINGS_WRITE_FAILED",
@@ -145,13 +217,18 @@ fn concurrent_writers_share_one_atomic_value() {
     std::thread::scope(|scope| {
         let worker = scope.spawn(|| {
             start.wait();
-            block_on(second.settings().save(Settings {
+            block_on(second.settings().save(SettingsUpdate {
                 theme: Theme::Light,
+                language: LanguageUpdate::default(),
             }))
             .unwrap()
         });
         start.wait();
-        let saved = block_on(first.settings().save(Settings { theme: Theme::Dark })).unwrap();
+        let saved = block_on(first.settings().save(SettingsUpdate {
+            theme: Theme::Dark,
+            language: LanguageUpdate::default(),
+        }))
+        .unwrap();
         assert_eq!(saved.theme, Theme::Dark);
         assert_eq!(worker.join().unwrap().theme, Theme::Light);
     });

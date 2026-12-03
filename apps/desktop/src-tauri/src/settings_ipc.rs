@@ -4,12 +4,12 @@ use tauri::ipc::{InvokeBody, Request};
 
 use crate::StorageState;
 use crate::error::AppError;
-use crate::storage::settings::Settings;
+use crate::storage::settings::{Settings, SettingsUpdate};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SaveArgs {
-    settings: Settings,
+    settings: SettingsUpdate,
 }
 
 #[tauri::command]

@@ -232,13 +232,24 @@ mod tests {
                 .deserialize::<serde_json::Value>()
                 .unwrap()
         };
-        assert_eq!(response(read()), json!({ "theme": "system" }));
+        assert_eq!(
+            response(read()),
+            json!({ "theme": "system", "language": "system" })
+        );
         for invalid in [
             request("get_settings", json!({ "key": "opaque-test-value" })),
             request("save_settings", json!({})),
             request("save_settings", json!([{ "theme": "dark" }])),
             request("save_settings", json!({ "settings": ["dark"] })),
             request("save_settings", json!({ "settings": { "theme": "other" } })),
+            request(
+                "save_settings",
+                json!({ "settings": { "theme": "dark", "language": "fr" } }),
+            ),
+            request(
+                "save_settings",
+                json!({ "settings": { "theme": "dark", "language": null } }),
+            ),
             request(
                 "save_settings",
                 json!({ "settings": { "theme": "dark", "unknown": "opaque-test-value" } }),
@@ -260,9 +271,18 @@ mod tests {
             denied.url = "https://example.invalid".parse().unwrap();
             assert!(get_ipc_response(&main, denied).is_err());
         }
-        assert_eq!(response(read()), json!({ "theme": "system" }));
-        assert_eq!(response(save()), json!({ "theme": "dark" }));
-        assert_eq!(response(read()), json!({ "theme": "dark" }));
+        assert_eq!(
+            response(read()),
+            json!({ "theme": "system", "language": "system" })
+        );
+        assert_eq!(
+            response(save()),
+            json!({ "theme": "dark", "language": "system" })
+        );
+        assert_eq!(
+            response(read()),
+            json!({ "theme": "dark", "language": "system" })
+        );
         block_on(
             app.state::<super::StorageState>()
                 .inner()

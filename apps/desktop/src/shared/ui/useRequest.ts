@@ -2,7 +2,10 @@ import { useEffect, useState } from "react";
 import { createAppError } from "../ipc/app-error";
 import type { IpcResult } from "../ipc/app-error";
 
-export function useRequest<T>(request: () => Promise<IpcResult<T>>) {
+export function useRequest<T>(
+  request: () => Promise<IpcResult<T>>,
+  { keepResultOnRetry = false } = {},
+) {
   const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<IpcResult<T> | null>(null);
 
@@ -27,7 +30,7 @@ export function useRequest<T>(request: () => Promise<IpcResult<T>>) {
 
   function retry() {
     if (result === null || result.ok || !result.error.retryable) return;
-    setResult(null);
+    if (!keepResultOnRetry) setResult(null);
     setAttempt((previous) => previous + 1);
   }
 

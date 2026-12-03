@@ -37,12 +37,12 @@ Rust возвращает `INVALID_REQUEST` и `error.invalid_request` для л
 
 | Команда | Аргументы | Результат | Разрешение |
 |---|---|---|---|
-| `get_settings` | `{}` | `{ "theme": "system" }` или сохранённое значение | `allow-get-settings` |
-| `save_settings` | `{ "settings": { "theme": "dark" } }` | Подтверждённое `{ "theme": "dark" }` | `allow-save-settings` |
+| `get_settings` | `{}` | `{ "theme": "system", "language": "system" }` или сохранённые значения | `allow-get-settings` |
+| `save_settings` | `{ "settings": { "theme": "dark", "language": "ru" } }` | Подтверждённый снимок настроек | `allow-save-settings` |
 
 Обе команды доступны локальному WebView окна `main`. Rust принимает темы `system`, `light`, `dark`. Пропущенные поля, лишние поля и неверные типы дают `INVALID_REQUEST`. Вызовы с удалённого origin и из других окон отклоняет Tauri. Оба контракта возвращают безопасный `AppError` при недоступном хранилище.
 
-Отсутствующая строка темы возвращает `system`. Неподдерживаемое или повреждённое значение даёт `SETTINGS_INVALID` и сохраняется в базе до явной замены. Сбой чтения даёт `SETTINGS_READ_FAILED` с ручным повтором. Сбой записи или commit даёт `SETTINGS_WRITE_FAILED`. React меняет применённую тему и сообщает об успехе после успешного ответа. SQLite сериализует записи, итоговое значение определяет последний успешный commit. [Транзакции SQLite](https://www.sqlite.org/lang_transaction.html).
+Допустимые значения языка — `system`, `ru`, `en`. Запросы со старым набором полей могут опустить `language`, чтобы сохранить прежнее значение. Явное `null` отклоняется. Тема и язык записываются атомарно. Отсутствующая строка темы возвращает `system`. Повреждённая тема даёт `SETTINGS_INVALID`. Отсутствующий или недопустимый сохранённый язык разрешается в `system` при чтении, строка остаётся в базе до явной замены. Сбой чтения даёт `SETTINGS_READ_FAILED` с ручным повтором. Сбой записи или commit даёт `SETTINGS_WRITE_FAILED`. React применяет настройки и сообщает об успехе после подтверждения транзакции. [Транзакции SQLite](https://www.sqlite.org/lang_transaction.html).
 
 ## Фоновые задачи
 

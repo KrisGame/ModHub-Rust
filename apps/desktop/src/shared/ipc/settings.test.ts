@@ -6,10 +6,10 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 beforeEach(() => vi.resetAllMocks());
 
 it("reads settings from Rust", async () => {
-  vi.mocked(invoke).mockResolvedValue({ theme: "system" });
+  vi.mocked(invoke).mockResolvedValue({ theme: "system", language: "system" });
   await expect(getSettings()).resolves.toEqual({
     ok: true,
-    data: { theme: "system" },
+    data: { theme: "system", language: "system" },
   });
   expect(invoke).toHaveBeenCalledExactlyOnceWith("get_settings", undefined);
 });
@@ -17,14 +17,17 @@ it("reads settings from Rust", async () => {
 it("uses the committed response and sends only the typed settings argument", async () => {
   vi.mocked(invoke).mockResolvedValue({
     theme: "light",
+    language: "en",
     detail: "opaque-test-value",
   });
-  await expect(saveSettings({ theme: "light" })).resolves.toEqual({
+  await expect(
+    saveSettings({ theme: "light", language: "en" }),
+  ).resolves.toEqual({
     ok: true,
-    data: { theme: "light" },
+    data: { theme: "light", language: "en" },
   });
   expect(invoke).toHaveBeenCalledExactlyOnceWith("save_settings", {
-    settings: { theme: "light" },
+    settings: { theme: "light", language: "en" },
   });
 });
 
@@ -48,7 +51,9 @@ it("returns a safe write failure", async () => {
     correlation_id: "ipc-3",
   };
   vi.mocked(invoke).mockRejectedValue({ ...error, debug: "opaque-test-value" });
-  await expect(saveSettings({ theme: "dark" })).resolves.toEqual({
+  await expect(
+    saveSettings({ theme: "dark", language: "ru" }),
+  ).resolves.toEqual({
     ok: false,
     error,
   });

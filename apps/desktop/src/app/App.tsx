@@ -1,14 +1,17 @@
-import { useRef, useState } from "react";
+import { useRef, useState, useSyncExternalStore } from "react";
 import type { AppError } from "../shared/ipc/app-error";
 import { getAppInfo } from "../shared/ipc/app-info";
 import { getSettings, saveSettings } from "../shared/ipc/settings";
-import type { Theme } from "../shared/ipc/settings";
+import type { Settings } from "../shared/ipc/settings";
 import { ErrorState, LoadingState } from "../shared/ui/RequestStatus";
 import { useRequest } from "../shared/ui/useRequest";
 import { AppShell } from "./AppShell";
-import { ThemeSettings } from "./ThemeSettings";
+import { SettingsForm } from "./SettingsForm";
+import { LocaleProvider, useTranslate } from "../shared/i18n/LocaleProvider";
+import { systemLocale } from "../shared/i18n/locale";
 
 function AppInfoPanel({ overview }: { overview: boolean }) {
+  const t = useTranslate();
   const { result, retry } = useRequest(getAppInfo);
   const panel = useRef<HTMLElement>(null);
 
@@ -20,17 +23,17 @@ function AppInfoPanel({ overview }: { overview: boolean }) {
   return (
     <section
       className="info-panel"
-      aria-label="Сведения от Rust"
+      aria-label={t("appInfo")}
       ref={panel}
       tabIndex={-1}
     >
       {result === null ? (
-        <LoadingState label="Запрашиваем сведения у ядра…" />
+        <LoadingState label={t("loadingInfo")} />
       ) : result.ok ? (
         overview ? (
           <div className="request-state">
             <p className="connection" role="status">
-              Ядро Rust отвечает
+              {t("connected")}
             </p>
             <p className="version">
               {result.data.name} {result.data.version}
@@ -39,15 +42,15 @@ function AppInfoPanel({ overview }: { overview: boolean }) {
         ) : (
           <dl>
             <div>
-              <dt>Приложение</dt>
+              <dt>{t("appName")}</dt>
               <dd>{result.data.name}</dd>
             </div>
             <div>
-              <dt>Версия</dt>
+              <dt>{t("version")}</dt>
               <dd>{result.data.version}</dd>
             </div>
             <div>
-              <dt>Платформа</dt>
+              <dt>{t("platform")}</dt>
               <dd>
                 {result.data.platform === "windows"
                   ? "Windows"
@@ -55,7 +58,7 @@ function AppInfoPanel({ overview }: { overview: boolean }) {
               </dd>
             </div>
             <div>
-              <dt>Архитектура</dt>
+              <dt>{t("architecture")}</dt>
               <dd>{result.data.architecture}</dd>
             </div>
           </dl>
@@ -67,25 +70,35 @@ function AppInfoPanel({ overview }: { overview: boolean }) {
   );
 }
 
+function subscribeToLanguageChange(callback: () => void) {
+  window.addEventListener("languagechange", callback);
+  return () => window.removeEventListener("languagechange", callback);
+}
+
 export function App() {
-  const { result, retry } = useRequest(getSettings);
-  const [savedTheme, setSavedTheme] = useState<Theme>();
+  const { result, retry } = useRequest(getSettings, {
+    keepResultOnRetry: true,
+  });
+  const system = useSyncExternalStore(subscribeToLanguageChange, systemLocale);
+  const [savedSettings, setSavedSettings] = useState<Settings>();
   const [writeError, setWriteError] = useState<AppError>();
   const [saving, setSaving] = useState(false);
   const [saveConfirmed, setSaveConfirmed] = useState(false);
   const pending = useRef(false);
   const readError = result && !result.ok ? result.error : undefined;
-  const theme = savedTheme ?? (result?.ok ? result.data.theme : undefined);
+  const settings = savedSettings ?? (result?.ok ? result.data : undefined);
+  const preference = settings?.language ?? "system";
+  const locale = preference === "system" ? system : preference;
 
-  async function saveTheme(theme: Theme) {
+  async function savePreferences(settings: Settings) {
     if (pending.current) return;
     pending.current = true;
     setSaving(true);
     setSaveConfirmed(false);
     setWriteError(undefined);
     try {
-      const next = await saveSettings({ theme });
-      if (next.ok) setSavedTheme(next.data.theme);
+      const next = await saveSettings(settings);
+      if (next.ok) setSavedSettings(next.data);
       setWriteError(next.ok ? undefined : next.error);
       setSaveConfirmed(next.ok);
     } finally {
@@ -94,26 +107,29 @@ export function App() {
     }
   }
 
+  if (result === null) return null;
+
   return (
-    <AppShell theme={theme}>
-      {(page) => {
-        if (page !== "settings")
-          return <AppInfoPanel overview={page === "overview"} />;
-        if (result === null) return <LoadingState label="Читаем настройки…" />;
-        if (readError && readError.code !== "SETTINGS_INVALID") {
-          return <ErrorState error={readError} onRetry={retry} />;
-        }
-        return (
-          <ThemeSettings
-            theme={theme}
-            readError={theme === undefined ? readError : undefined}
-            writeError={writeError}
-            saving={saving}
-            saveConfirmed={saveConfirmed}
-            onSave={saveTheme}
-          />
-        );
-      }}
-    </AppShell>
+    <LocaleProvider locale={locale}>
+      <AppShell theme={settings?.theme}>
+        {(page) => {
+          if (page !== "settings")
+            return <AppInfoPanel overview={page === "overview"} />;
+          if (readError && readError.code !== "SETTINGS_INVALID") {
+            return <ErrorState error={readError} onRetry={retry} />;
+          }
+          return (
+            <SettingsForm
+              settings={settings}
+              readError={settings === undefined ? readError : undefined}
+              writeError={writeError}
+              saving={saving}
+              saveConfirmed={saveConfirmed}
+              onSave={savePreferences}
+            />
+          );
+        }}
+      </AppShell>
+    </LocaleProvider>
   );
 }
