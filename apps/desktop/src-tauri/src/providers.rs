@@ -6,6 +6,7 @@ use tokio_util::sync::CancellationToken;
 use crate::error::{AppError, ErrorCode};
 
 mod model;
+pub mod modrinth;
 pub use model::*;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]

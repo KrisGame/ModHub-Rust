@@ -1,0 +1,26 @@
+{
+  "id": "Vers0001",
+  "project_id": "Proj0001",
+  "version_number": "1.0",
+  "date_published": "2025-01-01T00:00:00Z",
+  "status": "listed",
+  "version_type": "future-channel",
+  "game_versions": ["1.21.1"],
+  "loaders": ["fabric", "future-loader"],
+  "dependencies": [
+    { "version_id": "Vers0002", "dependency_type": "required" },
+    { "project_id": "Proj0002", "dependency_type": "optional" },
+    { "file_name": "embedded.jar", "dependency_type": "future-relation" }
+  ],
+  "files": [
+    {
+      "filename": "example.jar",
+      "url": "https://cdn.modrinth.com/data/Proj0001/versions/Vers0001/example.jar",
+      "size": 123,
+      "hashes": { "sha1": "0123456789abcdef0123456789abcdef01234567", "future": "abcd" },
+      "file_type": "sources-jar"
+    },
+    { "filename": "missing-url.jar", "url": null },
+    { "filename": "private-url.jar", "url": "https://cdn.modrinth.com/example.jar?signature=fixture" }
+  ]
+}

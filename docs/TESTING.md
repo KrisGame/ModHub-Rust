@@ -32,6 +32,8 @@
 
 `cargo test --workspace --locked providers` использует синтетические нормализованные фикстуры в `tests/fixtures/providers/`. Они проверяют форму общего контракта и сохранение исходных полей. Recorded HTTP-фикстуры относятся к тестам конкретных адаптеров.
 
+Для Modrinth запусти `cargo test --workspace --locked providers::modrinth`. Сервер на loopback отдаёт синтетические ответы по форме API v2 и проверяет, какие запросы фактически отправляет адаптер. Live smoke требует отдельного разрешения.
+
 На E00 используй `cargo fmt --all -- --check`, `cargo check --workspace --locked` и `cargo clippy --workspace --all-targets --locked -- -D warnings`. Platform features выбирай по целевому раннеру. Новые группы lint требуют обоснования. `cargo test --workspace --locked` доступен для обычного запуска. В CI используй Nextest и отдельный `cargo test --workspace --locked --doc` для doctests. Для Nextest на ноутбуке передавай `--test-threads 2` через команду или его профиль. [Cargo](https://doc.rust-lang.org/cargo/commands/cargo-test.html), [Nextest](https://nexte.st/docs/running/).
 
 ### Frontend
