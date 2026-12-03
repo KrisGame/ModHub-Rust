@@ -1,0 +1,80 @@
+use std::time::Duration;
+
+use sqlx::ConnectOptions;
+use sqlx::migrate::Migrator;
+use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
+
+use crate::app_paths::AppPaths;
+use crate::error::{AppError, ErrorCode};
+
+static MIGRATIONS: Migrator = sqlx::migrate!("./migrations");
+
+pub(crate) struct Storage {
+    pool: SqlitePool,
+}
+
+impl Storage {
+    pub(crate) async fn open(paths: &AppPaths) -> Result<Self, AppError> {
+        Self::open_with_migrations(paths, &MIGRATIONS).await
+    }
+
+    async fn open_with_migrations(
+        paths: &AppPaths,
+        migrations: &Migrator,
+    ) -> Result<Self, AppError> {
+        let paths = paths.clone();
+        let database = tauri::async_runtime::spawn_blocking(move || paths.prepare_database())
+            .await
+            .map_err(|_| AppError::storage(ErrorCode::StorageUnavailable))??;
+
+        let options = SqliteConnectOptions::new()
+            .filename(database)
+            .create_if_missing(true)
+            .foreign_keys(true)
+            .busy_timeout(Duration::from_secs(5))
+            .disable_statement_logging();
+        let pool = SqlitePoolOptions::new()
+            .max_connections(2)
+            .acquire_timeout(Duration::from_secs(10))
+            .connect_with(options)
+            .await
+            .map_err(|_| AppError::storage(ErrorCode::StorageUnavailable))?;
+
+        if let Err(error) = migrate(&pool, migrations).await {
+            pool.close().await;
+            return Err(error);
+        }
+
+        Ok(Self { pool })
+    }
+
+    pub(crate) async fn close(&self) {
+        self.pool.close().await;
+    }
+}
+
+async fn migrate(pool: &SqlitePool, migrations: &Migrator) -> Result<(), AppError> {
+    sqlx::query_scalar::<_, i64>("PRAGMA schema_version")
+        .fetch_one(pool)
+        .await
+        .map_err(|_| AppError::storage(ErrorCode::StorageUnavailable))?;
+
+    // SQLx's SQLite migrator does not take a lock across the migration history check.
+    let mut transaction = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|_| AppError::storage(ErrorCode::StorageUnavailable))?;
+    if migrations.run(&mut *transaction).await.is_err() {
+        if transaction.rollback().await.is_err() {
+            tracing::warn!("SQLite migration rollback failed; closing the pool");
+        }
+        return Err(AppError::storage(ErrorCode::StorageMigrationFailed));
+    }
+    transaction
+        .commit()
+        .await
+        .map_err(|_| AppError::storage(ErrorCode::StorageMigrationFailed))
+}
+
+#[cfg(test)]
+mod tests;

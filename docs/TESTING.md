@@ -20,6 +20,10 @@
 
 ### Rust
 
+Для хранилища запускай `cargo test --workspace --locked storage::tests`. Тесты используют отдельный временный корень и проверяют чистую миграцию, повторное и параллельное открытие, ограничения схемы, ошибки каталога и файла базы, откат и контрольную сумму. Миграция из `tests/fixtures/storage/` используется только для проверки отказа.
+
+Для нативного smoke передай `tauri dev --config` временный JSON с `app.appDirectoriesOverride`, указывающим на изолированный каталог. Профиль WebView2 также должен быть временным. Прогоны перезапуска используют один и тот же тестовый корень SQLite.
+
 На E00 используй `cargo fmt --all -- --check`, `cargo check --workspace --locked` и `cargo clippy --workspace --all-targets --locked -- -D warnings`. Platform features выбирай по целевому раннеру. Новые группы lint требуют обоснования. `cargo test --workspace --locked` доступен для обычного запуска. В CI используй Nextest и отдельный `cargo test --workspace --locked --doc` для doctests. Для Nextest на ноутбуке передавай `--test-threads 2` через команду или его профиль. [Cargo](https://doc.rust-lang.org/cargo/commands/cargo-test.html), [Nextest](https://nexte.st/docs/running/).
 
 ### Frontend

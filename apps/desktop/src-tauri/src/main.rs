@@ -1,7 +1,15 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app_info;
+mod app_paths;
 mod error;
+mod storage;
+
+use tauri::{Manager, RunEvent};
+
+use crate::{app_paths::AppPaths, error::AppError, storage::Storage};
+
+type StorageState = Result<Storage, AppError>;
 
 fn with_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
     builder.invoke_handler(tauri::generate_handler![app_info::get_app_info])
@@ -18,8 +26,22 @@ fn main() {
         eprintln!("ModHub diagnostic subscriber could not be initialized");
     }
     with_commands(tauri::Builder::default())
-        .run(tauri::generate_context!())
-        .expect("failed to run ModHub");
+        .setup(|app| {
+            let storage = AppPaths::resolve(app)
+                .and_then(|paths| tauri::async_runtime::block_on(Storage::open(&paths)));
+            app.manage::<StorageState>(storage);
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("failed to build ModHub")
+        .run(|app, event| {
+            if matches!(event, RunEvent::Exit)
+                && let Some(state) = app.try_state::<StorageState>()
+                && let Ok(storage) = state.inner()
+            {
+                tauri::async_runtime::block_on(storage.close());
+            }
+        });
 }
 
 #[cfg(test)]

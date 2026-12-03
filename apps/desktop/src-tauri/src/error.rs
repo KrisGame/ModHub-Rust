@@ -6,8 +6,11 @@ static NEXT_CORRELATION_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-enum ErrorCode {
+pub(crate) enum ErrorCode {
     InvalidRequest,
+    PathInvalid,
+    StorageUnavailable,
+    StorageMigrationFailed,
 }
 
 #[derive(Debug, Serialize)]
@@ -24,17 +27,35 @@ pub(crate) struct AppError {
 
 impl AppError {
     pub(crate) fn invalid_request(command: &'static str) -> Self {
-        let sequence = NEXT_CORRELATION_ID.fetch_add(1, Ordering::Relaxed);
-        let correlation_id = format!("ipc-{sequence}");
+        Self::new(ErrorCode::InvalidRequest, command)
+    }
+
+    pub(crate) fn storage(code: ErrorCode) -> Self {
+        Self::new(code, "storage_startup")
+    }
+
+    fn new(code: ErrorCode, operation: &'static str) -> Self {
+        let (label, message_key) = match code {
+            ErrorCode::InvalidRequest => ("INVALID_REQUEST", "error.invalid_request"),
+            ErrorCode::PathInvalid => ("PATH_INVALID", "error.path_invalid"),
+            ErrorCode::StorageUnavailable => ("STORAGE_UNAVAILABLE", "error.storage_unavailable"),
+            ErrorCode::StorageMigrationFailed => {
+                ("STORAGE_MIGRATION_FAILED", "error.storage_migration_failed")
+            }
+        };
+        let correlation_id = format!(
+            "ipc-{}",
+            NEXT_CORRELATION_ID.fetch_add(1, Ordering::Relaxed)
+        );
         tracing::warn!(
-            command,
-            code = "INVALID_REQUEST",
+            operation,
+            code = label,
             correlation_id,
-            "IPC request rejected"
+            "ModHub operation failed"
         );
         Self {
-            code: ErrorCode::InvalidRequest,
-            message_key: "error.invalid_request",
+            code,
+            message_key,
             params: ErrorParams {},
             retryable: false,
             correlation_id,
