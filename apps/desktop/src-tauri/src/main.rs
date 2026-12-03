@@ -55,6 +55,13 @@ struct Shutdown {
     events: tauri::async_runtime::JoinHandle<()>,
 }
 
+async fn drain_jobs_and_close_storage(jobs: &JobManager, storage: &StorageState) {
+    jobs.shutdown().await;
+    if let Ok(storage) = storage {
+        storage.close().await;
+    }
+}
+
 fn main() {
     if tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
@@ -97,10 +104,11 @@ fn main() {
                 }
                 let app = app.clone();
                 tauri::async_runtime::spawn(async move {
-                    app.state::<JobManager>().shutdown().await;
-                    if let Ok(storage) = app.state::<StorageState>().inner() {
-                        storage.close().await;
-                    }
+                    drain_jobs_and_close_storage(
+                        app.state::<JobManager>().inner(),
+                        app.state::<StorageState>().inner(),
+                    )
+                    .await;
                     let shutdown = app.state::<Shutdown>();
                     shutdown.events.abort();
                     shutdown.phase.store(2, Ordering::Release);
@@ -112,6 +120,8 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    mod shutdown;
+
     use std::path::Path;
 
     use tauri::ipc::{CallbackFn, InvokeBody};
