@@ -241,6 +241,19 @@ fn availability_fails_closed_and_keeps_reason() {
         file.provenance.source_metadata["download_reason"],
         "distribution_restricted"
     );
+    let mut missing: Value = serde_json::from_str(FILE).unwrap();
+    missing["downloadUrl"] = Value::Null;
+    for availability in [json!(true), Value::Null] {
+        missing["isAvailable"] = availability;
+        let file: dto::FileDto = serde_json::from_value(missing.clone()).unwrap();
+        let project =
+            serde_json::from_str(r#"{"id":100,"name":"Fixture","allowModDistribution":true}"#)
+                .unwrap();
+        assert_eq!(
+            file.normalize(&project).unwrap().download,
+            DownloadAccess::Blocked
+        );
+    }
 }
 
 #[test]

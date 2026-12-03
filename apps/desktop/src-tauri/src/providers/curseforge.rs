@@ -39,7 +39,7 @@ impl CurseForgeProvider {
         )
     }
 
-    fn with_key(base: Url, timeout: Duration, key: &str) -> Result<Self, SourceError> {
+    pub(super) fn with_key(base: Url, timeout: Duration, key: &str) -> Result<Self, SourceError> {
         if key.is_empty() || key.bytes().all(|byte| byte.is_ascii_whitespace()) {
             return Err(SourceError::Disabled);
         }

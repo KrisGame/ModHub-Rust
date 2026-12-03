@@ -1,4 +1,99 @@
 use super::*;
+
+#[test]
+fn concrete_providers_remain_available_when_curseforge_fails() {
+    use super::{
+        curseforge::CurseForgeProvider,
+        http_fixture::{reply, server},
+        local::LocalProvider,
+        modrinth::ModrinthProvider,
+    };
+    use std::{num::NonZeroU32, path::PathBuf};
+
+    tauri::async_runtime::block_on(async {
+        let timeout = Duration::from_secs(2);
+        let (base, curseforge_requests) = server(
+            vec![reply(403, "", ""), reply(429, "Retry-After: 30\r\n", "")],
+            "v1",
+        );
+        let (modrinth_base, modrinth_requests) = server(
+            vec![reply(
+                200,
+                "Cache-Control: max-age=60\r\n",
+                r#"{"id":"Proj0001","title":"Integration fixture"}"#,
+            )],
+            "v2",
+        );
+        assert!(matches!(
+            CurseForgeProvider::with_key(base.clone(), timeout, ""),
+            Err(SourceError::Disabled)
+        ));
+        let curseforge =
+            CurseForgeProvider::with_key(base, timeout, "integration-fixture-key").unwrap();
+        let modrinth = ModrinthProvider::with_base(modrinth_base, timeout).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("unknown.bin"), b"local fixture").unwrap();
+        let token = CancellationToken::new();
+        let local = LocalProvider::index(
+            LocalProvider::open_root(root.path()).unwrap(),
+            vec![PathBuf::from("unknown.bin")],
+            token.child_token(),
+        )
+        .await
+        .unwrap();
+        let id = ProjectId(SourceId::Modrinth(
+            "Proj0001".to_owned().try_into().unwrap(),
+        ));
+        for expected in [
+            SourceError::Forbidden,
+            SourceError::RateLimited {
+                retry_after: Some(Duration::from_secs(30)),
+            },
+        ] {
+            let failed = curseforge
+                .categories(token.child_token())
+                .await
+                .unwrap_err();
+            assert_eq!(
+                std::mem::discriminant(&failed),
+                std::mem::discriminant(&expected)
+            );
+            let project = modrinth
+                .project(id.clone(), token.child_token())
+                .await
+                .unwrap();
+            assert_eq!(project.id.0.source(), Source::Modrinth);
+            let page = local
+                .search(
+                    SearchRequest {
+                        query: None,
+                        kind: None,
+                        categories: None,
+                        game_version: None,
+                        loader: None,
+                        sort: Sort::Relevance,
+                        locale: None,
+                        page: PageRequest::Offset {
+                            offset: 0,
+                            limit: NonZeroU32::MIN,
+                        },
+                    },
+                    token.child_token(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(page.items[0].id.0.source(), Source::Local);
+        }
+        assert_eq!(curseforge_requests.lock().unwrap().len(), 2);
+        let requests = modrinth_requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(
+            requests
+                .iter()
+                .all(|request| !request.contains("x-api-key"))
+        );
+    });
+}
 use serde_json::{json, to_value};
 
 const MODRINTH: &str = include_str!("../../../../../tests/fixtures/providers/modrinth.json");

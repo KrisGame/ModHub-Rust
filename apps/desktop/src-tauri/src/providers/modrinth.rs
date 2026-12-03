@@ -26,7 +26,7 @@ impl ModrinthProvider {
         )
     }
 
-    fn with_base(base: Url, timeout: Duration) -> Result<Self, SourceError> {
+    pub(super) fn with_base(base: Url, timeout: Duration) -> Result<Self, SourceError> {
         Ok(Self {
             http: http::Transport::new(base, timeout)?,
             capabilities: Capabilities {

@@ -470,7 +470,16 @@ impl FileDto {
                 })
         } else if self.is_available != Some(true) || project.allow_mod_distribution != Some(true) {
             reason = "unknown";
-            DownloadAccess::Unknown
+            official_url.clone().map_or_else(
+                || {
+                    if url.is_none() {
+                        DownloadAccess::Blocked
+                    } else {
+                        DownloadAccess::Unknown
+                    }
+                },
+                |official_url| DownloadAccess::Manual { official_url },
+            )
         } else {
             reason = if url.is_some() {
                 "available"
@@ -483,7 +492,7 @@ impl FileDto {
                 || {
                     official_url
                         .clone()
-                        .map_or(DownloadAccess::Unknown, |official_url| {
+                        .map_or(DownloadAccess::Blocked, |official_url| {
                             DownloadAccess::Manual { official_url }
                         })
                 },
