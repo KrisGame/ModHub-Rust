@@ -58,7 +58,6 @@ export function CatalogPage({ visible }: { visible: boolean }) {
   }
 
   useEffect(() => {
-    const text = query.trim();
     if (!canSearch) return;
     const searchFilters = {
       ...filters,
@@ -73,7 +72,7 @@ export function CatalogPage({ visible }: { visible: boolean }) {
       void startCatalogSearch(
         {
           requestId: id,
-          query: text,
+          query,
           sources: selected,
           filters: searchFilters,
         },

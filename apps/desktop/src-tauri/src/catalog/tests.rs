@@ -126,6 +126,180 @@ fn project(id: &str, downloads: Option<u32>) -> Project {
 }
 
 #[test]
+fn relevance_fixture_reaches_expected_top_result() {
+    let cases: &[(&str, &[&str], &str)] = &[
+        ("EMI", &["JEI", "REI", "EMI Addons", "EMI"], "EMI"),
+        ("JEI", &["EMI", "JEI Integrations", "JEI"], "JEI"),
+        ("REI", &["Reimagined", "EMI", "REI"], "REI"),
+        ("Sodium", &["Sodium Extra", "Sodium"], "Sodium"),
+        ("Iris", &["Iris Addons", "Iris"], "Iris"),
+        ("Jade", &["Jade Addons", "Jade"], "Jade"),
+        ("AE2", &["AE20", "AE2"], "AE2"),
+        ("Create", &["Create: Steam", "Create"], "Create"),
+        (
+            "  fabric   API ",
+            &["API for Fabric Mods", "Fabric API Extras", "Fabric API"],
+            "Fabric API",
+        ),
+        (
+            "FABRIC_api",
+            &["Fabric API Extras", "Fabric API"],
+            "Fabric API",
+        ),
+        ("cafe\u{301}", &["Cafeteria", "Café"], "Café"),
+        ("Е\u{308}ЛКА", &["Ёлка Зимой", "Ёлка"], "Ёлка"),
+        ("Soduim", &["Sodium", "Universal Tools"], "Sodium"),
+        ("sodum", &["Universal Tools", "Sodium"], "Sodium"),
+    ];
+    let mut reciprocal = 0.0;
+    let mut hits = 0;
+    for (query, titles, expected) in cases {
+        let mut projects: Vec<_> = titles
+            .iter()
+            .enumerate()
+            .map(|(index, title)| {
+                let mut item = project(
+                    &index.to_string(),
+                    Some(if index == 0 { 900_000 } else { 1 }),
+                );
+                item.title = (*title).into();
+                item
+            })
+            .collect();
+        SearchText::new(query).rank(&mut projects, Source::Modrinth);
+        let rank = projects
+            .iter()
+            .position(|item| item.title == *expected)
+            .unwrap()
+            + 1;
+        reciprocal += 1.0 / rank as f64;
+        hits += usize::from(rank == 1);
+        assert_eq!(rank, 1, "{query}");
+    }
+    println!(
+        "MRR={:.3}, Hit@1={hits}/{}",
+        reciprocal / cases.len() as f64,
+        cases.len()
+    );
+}
+
+#[test]
+fn relevance_tiers_prefer_title_then_slug_and_keep_unmatched_provider_order() {
+    let mut a = project("a", None);
+    a.title = "Popular project".into();
+    a.provenance
+        .source_metadata
+        .insert("follows".into(), json!(999999));
+    let mut b = project("b", None);
+    b.title = "Different title".into();
+    b.slug = Some("cool-id".into());
+    let mut c = project("c", None);
+    c.title = "Cool ID".into();
+    let mut d = project("d", None);
+    d.title = "Tools".into();
+    d.summary = Some("Adds a cool ID".into());
+    let e = project("e", None);
+    let mut results = vec![a, e, d, b, c];
+    SearchText::new("Cool ID").rank(&mut results, Source::Modrinth);
+    assert_eq!(
+        results
+            .iter()
+            .map(|item| item.title.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "Cool ID",
+            "Different title",
+            "Tools",
+            "Popular project",
+            "e"
+        ]
+    );
+    assert_eq!(SearchText::new(" \tX_Y  - café ").wire(), "X_Y - café");
+    let mut short = vec![project("JEI", None), project("REI", None)];
+    SearchText::new("SEI").rank(&mut short, Source::Modrinth);
+    assert_eq!(short[0].title, "JEI");
+    SearchText::new(" ").rank(&mut results, Source::Modrinth);
+    assert_eq!(results[0].title, "Cool ID");
+}
+
+#[test]
+fn relevance_orders_each_page_without_replacing_previously_published_projects() {
+    let text = SearchText::new("Sodium");
+    let cursor = PageRequest::Offset {
+        offset: 2,
+        limit: LIMIT,
+    };
+    let mut seen = HashSet::new();
+    let (first, next, _) = collect_page(
+        Page {
+            items: vec![project("Tools", None), project("Sodium Extra", None)],
+            total: Some(4),
+            continuation: Continuation::Next {
+                page: cursor.clone(),
+            },
+        },
+        Source::Modrinth,
+        (CatalogSort::Relevance, &text),
+        &mut seen,
+        &[],
+        1,
+    );
+    assert!(next == PageState::More);
+    let (second, next, _) = collect_page(
+        page(vec![project("Sodium Extra", None), project("Sodium", None)]),
+        Source::Modrinth,
+        (CatalogSort::Relevance, &text),
+        &mut seen,
+        &[cursor],
+        2,
+    );
+    assert!(next == PageState::End);
+    assert_eq!(
+        first
+            .into_iter()
+            .chain(second)
+            .map(|card| card.title)
+            .collect::<Vec<_>>(),
+        ["Sodium Extra", "Tools", "Sodium"]
+    );
+}
+
+#[test]
+#[ignore = "opt-in local measurement"]
+fn measure_relevance() {
+    use std::{hint::black_box, time::Instant};
+    let query = SearchText::new("soduim");
+    for count in [100, 240, 720] {
+        let items: Vec<_> = (0..count)
+            .map(|id| {
+                let mut item = project(&id.to_string(), None);
+                item.title = format!(
+                    "{} project {id}",
+                    if id % 7 == 0 {
+                        "Sodium"
+                    } else {
+                        "General-purpose tools"
+                    }
+                );
+                item.summary =
+                    Some("A bounded, synthetic project summary for fixture measurements.".into());
+                item
+            })
+            .collect();
+        let mut samples = Vec::new();
+        for _ in 0..101 {
+            let mut projects = items.clone();
+            let started = Instant::now();
+            query.rank(black_box(&mut projects), Source::Modrinth);
+            samples.push(started.elapsed().as_micros());
+            black_box(projects);
+        }
+        samples.sort_unstable();
+        println!("{count}: p50={} us, p95={} us", samples[50], samples[95]);
+    }
+}
+
+#[test]
 fn normalizes_combinations_and_reports_provider_limits() {
     let modrinth = ModrinthProvider::new().unwrap();
     for mode in ["all", "any"] {
@@ -179,7 +353,7 @@ fn sorts_known_values_then_missing_with_provider_id_ties_and_skips_duplicates() 
     let (cards, status, _) = collect_page(
         response,
         Source::Modrinth,
-        CatalogSort::Downloads,
+        (CatalogSort::Downloads, &SearchText::new("missing")),
         &mut seen,
         &[],
         1,
@@ -195,7 +369,7 @@ fn sorts_known_values_then_missing_with_provider_id_ties_and_skips_duplicates() 
     let (cards, status, _) = collect_page(
         page(vec![project("a", Some(5)), project("b", Some(2))]),
         Source::Modrinth,
-        CatalogSort::Downloads,
+        (CatalogSort::Downloads, &SearchText::new("b")),
         &mut seen,
         &[next],
         2,

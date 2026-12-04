@@ -25,7 +25,9 @@ const MAX_PAGES: u8 = 20;
 const MAX_KEY_BYTES: usize = 128;
 
 mod filters;
+mod relevance;
 use filters::{CatalogSort, Filters};
+use relevance::SearchText;
 
 type Provider = Result<Arc<dyn ContentProvider>, SourceError>;
 type Deliver = Box<dyn Fn(Update) -> bool + Send + Sync>;
@@ -83,6 +85,7 @@ struct Card {
 
 struct Work {
     query: Query,
+    text: SearchText,
     cancel: CancellationToken,
     deliver: Deliver,
     pages: HashMap<Source, PageQueue>,
@@ -158,10 +161,13 @@ impl Catalog {
         }
     }
 
-    pub(crate) fn start(&self, mut query: Query, deliver: Deliver) -> Result<(), AppError> {
+    pub(crate) fn start(&self, query: Query, deliver: Deliver) -> Result<(), AppError> {
         let invalid = || AppError::invalid_request("start_catalog_search");
         if query.query.len() > 512
-            || query.query.chars().any(char::is_control)
+            || query
+                .query
+                .chars()
+                .any(|ch| ch.is_control() && !ch.is_whitespace())
             || query.request_id.get_version() != Some(uuid::Version::Random)
             || query.sources.is_empty()
             || query.sources.len() > 3
@@ -170,8 +176,8 @@ impl Catalog {
         {
             return Err(invalid());
         }
-        query.query = query.query.split_whitespace().collect::<Vec<_>>().join(" ");
-        if query.query.is_empty() && !query.filters.has_constraints() {
+        let text = SearchText::new(&query.query);
+        if text.wire().len() > 512 || (text.wire().is_empty() && !query.filters.has_constraints()) {
             return Err(invalid());
         }
         let mut queue = self.inbox.queue.lock().unwrap();
@@ -195,6 +201,7 @@ impl Catalog {
                 .map(|source| (*source, PageQueue::new()))
                 .collect(),
             query,
+            text,
             cancel: CancellationToken::new(),
             deliver,
         });
@@ -391,7 +398,7 @@ async fn search_source(
             match work
                 .query
                 .filters
-                .request(source, provider.capabilities(), &work.query.query)
+                .request(source, provider.capabilities(), work.text.wire())
             {
                 Ok(request) => (provider, request),
                 Err(error) => {
@@ -429,7 +436,7 @@ async fn search_source(
                 let (projects, next, cursor) = collect_page(
                     page,
                     source,
-                    work.query.filters.sort(),
+                    (work.query.filters.sort(), &work.text),
                     &mut seen,
                     &cursors,
                     number,
@@ -463,7 +470,7 @@ async fn search_source(
 fn collect_page(
     page: Page<Project>,
     source: Source,
-    sort: CatalogSort,
+    (sort, text): (CatalogSort, &SearchText),
     seen: &mut HashSet<ProjectId>,
     cursors: &[PageRequest],
     number: u8,
@@ -476,7 +483,9 @@ fn collect_page(
             item.id.0.source() == source && bounded_id(&item.id.0) && seen.insert(item.id.clone())
         })
         .collect();
-    if !matches!(sort, CatalogSort::Relevance) {
+    if matches!(sort, CatalogSort::Relevance) {
+        text.rank(&mut items, source);
+    } else {
         items.sort_by_cached_key(|project| sort_key(project, source, sort));
     }
     let cards = items.into_iter().map(card_from_project).collect();
