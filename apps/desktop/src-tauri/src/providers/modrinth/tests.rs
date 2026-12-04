@@ -43,6 +43,31 @@ fn category_facets_keep_boolean_groups_and_combine_with_license_and_environment(
     assert_eq!(&all[..5], &any[..5]);
     assert!(all[4].contains(&"environment:client_and_server".into()));
     assert!(!all[4].contains(&"environment:server_only".into()));
+
+    let candidates: &[&[&str]] = &[
+        &["categories:technology", "categories:utility"],
+        &["categories:technology"],
+        &["categories:utility"],
+        &["categories:adventure"],
+    ];
+    let selected = |groups: &[Vec<String>]| {
+        candidates
+            .iter()
+            .enumerate()
+            .filter_map(|(index, categories)| {
+                groups
+                    .iter()
+                    .all(|group| {
+                        group
+                            .iter()
+                            .any(|facet| categories.contains(&facet.as_str()))
+                    })
+                    .then_some(index)
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(selected(&all[5..]), [0]);
+    assert_eq!(selected(&any[5..]), [0, 1, 2]);
 }
 
 fn server(replies: Vec<Reply>, timeout: Duration) -> (ModrinthProvider, Arc<Mutex<Vec<String>>>) {

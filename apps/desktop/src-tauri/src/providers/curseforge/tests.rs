@@ -376,7 +376,9 @@ fn throttling_transient_errors_timeout_and_cancellation() {
         let mut slow = reply(200, "", CLASSES);
         slow.3 = Duration::from_secs(3);
         let (adapter, traffic) = provider(
-            vec![slow.clone(), slow.clone(), slow],
+            // Keep the listener open for the entire retry window, even if a
+            // connection closes before its delayed body can be read.
+            vec![slow.clone(), slow.clone(), slow.clone(), slow],
             Duration::from_millis(300),
         );
         assert_eq!(

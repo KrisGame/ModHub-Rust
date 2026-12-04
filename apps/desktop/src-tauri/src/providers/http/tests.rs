@@ -125,6 +125,25 @@ fn concurrent_misses_share_cache_and_cancel_releases_slot() {
 }
 
 #[test]
+fn connection_loss_produces_a_typed_error_without_results() {
+    run(async {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        let base = Url::parse(&format!("http://{addr}/v2")).unwrap();
+        let transport = Transport::new(base, Duration::from_secs(2)).unwrap();
+        let error = get(&transport).await.unwrap_err();
+        assert!(matches!(
+            error,
+            SourceError::Unavailable | SourceError::Timeout
+        ));
+        let public = serde_json::to_value(crate::error::AppError::from(error)).unwrap();
+        assert_eq!(public["code"], "PROVIDER_UNAVAILABLE");
+        assert_eq!(public["retryable"], true);
+    });
+}
+
+#[test]
 fn corrupt_and_expired_entries_never_mask_network_failure() {
     run(async {
         let (base, traffic) = server(
