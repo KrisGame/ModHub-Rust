@@ -15,15 +15,18 @@ function currentPage(): Page {
 
 export function AppShell({
   children,
+  catalog,
   theme,
 }: {
   children: (page: Page) => ReactNode;
+  catalog: (visible: boolean) => ReactNode;
   theme: Theme | undefined;
 }) {
   const t = useTranslate();
   const [page, setPage] = useState(currentPage);
   const heading = useRef<HTMLHeadingElement>(null);
   const previous = useRef(page);
+  const catalogScroll = useRef(0);
 
   useLayoutEffect(() => {
     const root = document.documentElement;
@@ -41,9 +44,21 @@ export function AppShell({
     return () => window.removeEventListener("hashchange", onNavigate);
   }, []);
 
-  useEffect(() => {
-    if (previous.current !== page) heading.current?.focus();
+  useLayoutEffect(() => {
+    if (previous.current !== page) {
+      heading.current?.focus({ preventScroll: true });
+      window.scrollTo({
+        top: page === "catalog" ? catalogScroll.current : 0,
+        behavior: "instant",
+      });
+    }
     previous.current = page;
+    if (page !== "catalog") return;
+    const remember = () => {
+      catalogScroll.current = window.scrollY;
+    };
+    window.addEventListener("scroll", remember, { passive: true });
+    return () => window.removeEventListener("scroll", remember);
   }, [page]);
 
   return (
@@ -64,11 +79,20 @@ export function AppShell({
           </nav>
         </div>
       </header>
-      <main className="shell-width">
+      <main
+        className={
+          page === "catalog" ? "shell-width shell-catalog" : "shell-width"
+        }
+      >
         <h1 ref={heading} tabIndex={-1}>
           {t(page)}
         </h1>
-        <ErrorBoundary key={page}>{children(page)}</ErrorBoundary>
+        <div hidden={page !== "catalog"}>
+          <ErrorBoundary>{catalog(page === "catalog")}</ErrorBoundary>
+        </div>
+        {page !== "catalog" && (
+          <ErrorBoundary key={page}>{children(page)}</ErrorBoundary>
+        )}
       </main>
     </>
   );

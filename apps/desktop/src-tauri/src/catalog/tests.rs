@@ -6,6 +6,35 @@ use modhub::providers::{
 use serde_json::json;
 use tokio::sync::mpsc;
 
+#[test]
+fn card_uses_public_bounded_metadata_and_rejects_untrusted_icon_urls() {
+    let mut entry = project("example", None);
+    entry.kinds = Some(vec![ContentKind::Mod]);
+    let fields = &mut entry.provenance.source_metadata;
+    fields.insert("author".into(), json!("  Author  "));
+    fields.insert(
+        "icon_url".into(),
+        json!("https://cdn.modrinth.com/data/item/icon.png"),
+    );
+    let card = card_from_project(entry.clone());
+    assert_eq!(card.author.as_deref(), Some("Author"));
+    assert_eq!(card.kind, Some(ContentKind::Mod));
+    assert!(card.icon_url.is_some());
+    for url in [
+        "https://cdn.modrinth.com.example.invalid/icon.png",
+        "http://cdn.modrinth.com/icon.png",
+        "https://cdn.modrinth.com/icon.png?secret=test",
+        "https://user@cdn.modrinth.com/icon.png",
+        "https://cdn.modrinth.com:8443/icon.png",
+    ] {
+        entry
+            .provenance
+            .source_metadata
+            .insert("icon_url".into(), json!(url));
+        assert!(card_from_project(entry.clone()).icon_url.is_none());
+    }
+}
+
 struct Fixture {
     source: Source,
     capabilities: Capabilities,

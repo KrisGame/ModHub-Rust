@@ -7,9 +7,9 @@ use std::{
 use modhub::{
     error::{AppError, ErrorCode},
     providers::{
-        CategoryId, ContentProvider, Continuation, Page, PageRequest, Project, ProjectId, Source,
-        SourceError, SourceId, curseforge::CurseForgeProvider, local::LocalProvider,
-        modrinth::ModrinthProvider, with_cancellation,
+        CategoryId, ContentKind, ContentProvider, Continuation, Page, PageRequest, Project,
+        ProjectId, Source, SourceError, SourceId, curseforge::CurseForgeProvider,
+        local::LocalProvider, modrinth::ModrinthProvider, with_cancellation,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -76,6 +76,9 @@ struct Card {
     id: ProjectId,
     title: String,
     summary: Option<String>,
+    author: Option<String>,
+    kind: Option<ContentKind>,
+    icon_url: Option<String>,
 }
 
 struct Work {
@@ -476,14 +479,7 @@ fn collect_page(
     if !matches!(sort, CatalogSort::Relevance) {
         items.sort_by_cached_key(|project| sort_key(project, source, sort));
     }
-    let cards = items
-        .into_iter()
-        .map(|item| Card {
-            id: item.id,
-            title: item.title.chars().take(160).collect(),
-            summary: item.summary.map(|text| text.chars().take(320).collect()),
-        })
-        .collect();
+    let cards = items.into_iter().map(card_from_project).collect();
     let (next, cursor) = match page.continuation {
         Continuation::Next { page } if number < MAX_PAGES && !cursors.contains(&page) => {
             (PageState::More, Some(page))
@@ -493,6 +489,52 @@ fn collect_page(
         Continuation::Unknown => (PageState::Unknown, None),
     };
     (cards, next, cursor)
+}
+
+fn card_from_project(item: Project) -> Card {
+    let fields = &item.provenance.source_metadata;
+    let (author, icon, hosts): (_, _, &[_]) = match item.id.0.source() {
+        Source::Modrinth => (
+            fields.get("author").and_then(|value| value.as_str()),
+            fields.get("icon_url").and_then(|value| value.as_str()),
+            &["cdn.modrinth.com"],
+        ),
+        Source::Curseforge => (
+            fields
+                .get("authors")
+                .and_then(|value| value.as_array())
+                .and_then(|authors| authors.first())
+                .and_then(|author| author["name"].as_str()),
+            fields
+                .get("logo")
+                .and_then(|value| value["thumbnailUrl"].as_str()),
+            &["media.forgecdn.net", "mediafilez.forgecdn.net"],
+        ),
+        Source::Local => (None, None, &[]),
+    };
+    let icon_url = icon.filter(|raw| raw.len() <= 512).and_then(|raw| {
+        let url = reqwest::Url::parse(raw).ok()?;
+        (url.scheme() == "https"
+            && url.host_str().is_some_and(|host| hosts.contains(&host))
+            && url.port().is_none()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none())
+        .then(|| url.into())
+    });
+    Card {
+        id: item.id,
+        title: item.title.chars().take(160).collect(),
+        summary: item.summary.map(|text| text.chars().take(320).collect()),
+        author: author.map(|name| name.trim().chars().take(80).collect()),
+        kind: item.kinds.and_then(|kinds| {
+            kinds
+                .into_iter()
+                .find(|kind| !matches!(kind, ContentKind::Other(_)))
+        }),
+        icon_url,
+    }
 }
 
 fn bounded_id(id: &SourceId) -> bool {

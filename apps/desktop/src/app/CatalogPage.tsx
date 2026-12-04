@@ -17,13 +17,25 @@ import {
 } from "./catalog-state";
 import type { SearchState } from "./catalog-state";
 import { CatalogFilters, sourceName } from "./CatalogFilters";
+import { CatalogResults } from "./CatalogResults";
+import { catalogViews } from "./catalog-layout";
+import type { CatalogView } from "./catalog-layout";
+import type { Card } from "../shared/ipc/catalog";
 
-export function CatalogPage() {
+const emptyCards: Card[] = [];
+const viewLabels = {
+  grid: "catalogGrid",
+  list: "catalogList",
+  table: "catalogTable",
+} as const;
+
+export function CatalogPage({ visible }: { visible: boolean }) {
   const t = useTranslate();
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<Source[]>([...sources]);
   const [filters, setFilters] = useState<Filters>({});
   const [state, setState] = useState<SearchState>();
+  const [view, setView] = useState<CatalogView>("grid");
   const active = useRef<string>(undefined);
   const pageCalls = useRef(new Map<Source, number>());
   const constrained = Boolean(
@@ -245,15 +257,30 @@ export function CatalogPage() {
           })}
         </ul>
       )}
-      <ul className="catalog-results" aria-label={t("catalogResults")}>
-        {state?.cards.map((card) => (
-          <li className="info-panel catalog-card" key={JSON.stringify(card.id)}>
-            <h2 title={card.title}>{card.title}</h2>
-            <span>{sourceName(card.id.source, t)}</span>
-            <p title={card.summary ?? undefined}>{card.summary}</p>
-          </li>
-        ))}
-      </ul>
+      <label className="catalog-view-picker">
+        {t("catalogView")}
+        <select
+          value={view}
+          onChange={(event) => {
+            const next = catalogViews.find(
+              (option) => option === event.target.value,
+            );
+            if (next) setView(next);
+          }}
+        >
+          {catalogViews.map((option) => (
+            <option value={option} key={option}>
+              {t(viewLabels[option])}
+            </option>
+          ))}
+        </select>
+      </label>
+      <CatalogResults
+        key={state?.id}
+        cards={state?.cards ?? emptyCards}
+        view={view}
+        visible={visible}
+      />
     </section>
   );
 }

@@ -9,7 +9,7 @@ import {
 } from "../shared/ipc/catalog";
 import type { CategoryOption, Filters, Source } from "../shared/ipc/catalog";
 
-const kindLabels = {
+export const kindLabels = {
   mod: "catalogKindMod",
   resource_pack: "catalogKindResource",
   shader_pack: "catalogKindShader",

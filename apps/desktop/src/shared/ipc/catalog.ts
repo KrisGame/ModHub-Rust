@@ -41,6 +41,9 @@ export interface Card {
   id: { source: Source; id: string | number };
   title: string;
   summary: string | null;
+  author?: string;
+  kind?: (typeof kinds)[number];
+  iconUrl?: string;
 }
 export type Outcome =
   | { status: "loading" | "unavailable" }
@@ -76,7 +79,15 @@ function parseCard(value: unknown, source: Source): Card | undefined {
     (value.summary !== null && typeof value.summary !== "string")
   )
     return;
-  if (id) return { id, title: value.title, summary: value.summary };
+  if (id)
+    return {
+      id,
+      title: value.title,
+      summary: value.summary,
+      author: typeof value.author === "string" ? value.author : undefined,
+      kind: kinds.find((kind) => kind === value.kind),
+      iconUrl: typeof value.icon_url === "string" ? value.icon_url : undefined,
+    };
 }
 
 export function parseUpdate(value: unknown): Update | undefined {

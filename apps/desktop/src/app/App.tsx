@@ -112,9 +112,11 @@ export function App() {
 
   return (
     <LocaleProvider locale={locale}>
-      <AppShell theme={settings?.theme}>
+      <AppShell
+        theme={settings?.theme}
+        catalog={(visible) => <CatalogPage visible={visible} />}
+      >
         {(page) => {
-          if (page === "catalog") return <CatalogPage />;
           if (page !== "settings")
             return <AppInfoPanel overview={page === "overview"} />;
           if (readError && readError.code !== "SETTINGS_INVALID") {
