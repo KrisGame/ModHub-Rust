@@ -373,14 +373,11 @@ fn throttling_transient_errors_timeout_and_cancellation() {
             SourceError::Unavailable
         );
         assert!((2..=3).contains(&traffic.lock().unwrap().len()));
-        let mut slow = reply(200, "", CLASSES);
-        slow.3 = Duration::from_secs(3);
-        let (adapter, traffic) = provider(
-            // Keep the listener open for the entire retry window, even if a
-            // connection closes before its delayed body can be read.
-            vec![slow.clone(), slow.clone(), slow.clone(), slow],
-            Duration::from_millis(300),
-        );
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = Url::parse(&format!("http://{}/v1", listener.local_addr().unwrap())).unwrap();
+        // Keep the listening socket alive and send no response. This isolates
+        // client timeout from delayed fixture writes and socket closure.
+        let adapter = CurseForgeProvider::with_key(base, Duration::from_millis(300), KEY).unwrap();
         assert_eq!(
             adapter
                 .categories(CancellationToken::new())
@@ -388,7 +385,7 @@ fn throttling_transient_errors_timeout_and_cancellation() {
                 .unwrap_err(),
             SourceError::Timeout
         );
-        assert!((1..=3).contains(&traffic.lock().unwrap().len()));
+        drop(listener);
         let token = CancellationToken::new();
         token.cancel();
         assert_eq!(

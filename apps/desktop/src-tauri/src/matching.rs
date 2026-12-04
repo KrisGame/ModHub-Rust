@@ -5,6 +5,8 @@ use uuid::Uuid;
 
 use crate::providers::{ContentKind, FileHash, FileId, ProjectId, VersionId};
 
+pub mod candidates;
+
 /// Assigned independently of project labels and reused across revisions.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(try_from = "Uuid", into = "Uuid")]
