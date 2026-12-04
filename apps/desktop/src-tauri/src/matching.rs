@@ -6,6 +6,7 @@ use uuid::Uuid;
 use crate::providers::{ContentKind, FileHash, FileId, ProjectId, VersionId};
 
 pub mod candidates;
+pub mod evaluation;
 
 /// Assigned independently of project labels and reused across revisions.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
@@ -61,7 +62,7 @@ impl From<ProjectPair> for (ProjectId, ProjectId) {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(tag = "scope", content = "id", rename_all = "snake_case")]
 pub enum Artifact {
     Version(VersionId),
@@ -69,7 +70,7 @@ pub enum Artifact {
 }
 
 /// References the observation without copying raw upstream documents or URLs.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct EvidenceOrigin {
     pub project: ProjectId,
@@ -85,7 +86,7 @@ pub enum EvidenceStrength {
     Conflict,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum EvidenceKind {
     OfficialCrossLink {
@@ -97,10 +98,13 @@ pub enum EvidenceKind {
     FileHash {
         digest: FileHash,
     },
+    /// An authoritative mapping of these exact projects, including a verified move.
+    VerifiedProjectIdentity,
     OfficialSite,
     VerifiedAuthorId,
     AuthorName,
     NormalizedTitle,
+    AlternativeTitle,
     Slug,
     Description,
     LocalModId,
@@ -116,9 +120,11 @@ pub enum EvidenceKind {
     AddOn,
     IndependentProject,
     ContradictoryObservations,
+    ConflictingProjectIdentities,
+    ConflictingCrossLinks,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct MatchingEvidence {
     pub kind: EvidenceKind,
@@ -149,15 +155,17 @@ impl MatchingEvidence {
 
     pub fn strength(&self) -> EvidenceStrength {
         match self.kind {
-            EvidenceKind::OfficialCrossLink { verified: true }
+            EvidenceKind::VerifiedProjectIdentity
+            | EvidenceKind::OfficialCrossLink { verified: true }
             | EvidenceKind::Repository {
                 project_specific: true,
             } if self.left.artifact.is_none() && self.right.artifact.is_none() => {
                 EvidenceStrength::Strong
             }
-            EvidenceKind::IncompatibleKind { .. } | EvidenceKind::ContradictoryObservations => {
-                EvidenceStrength::Conflict
-            }
+            EvidenceKind::IncompatibleKind { .. }
+            | EvidenceKind::ContradictoryObservations
+            | EvidenceKind::ConflictingCrossLinks
+            | EvidenceKind::ConflictingProjectIdentities => EvidenceStrength::Conflict,
             EvidenceKind::DifferentOwners
             | EvidenceKind::Fork
             | EvidenceKind::AddOn

@@ -60,13 +60,13 @@ pub struct ProjectId(pub SourceId);
 pub struct CategoryId(pub SourceId);
 
 /// CurseForge uses its file ID as the version reference.
-#[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(transparent)]
 pub struct VersionId(pub SourceId);
 
 /// Inherit the source namespace from the version. Use the actual filename when
 /// Modrinth supplies no file ID. This key is never a filesystem path.
-#[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 pub struct FileId {
     pub version: VersionId,
     pub external_file: ExternalKey,
@@ -153,13 +153,13 @@ pub struct Category {
     pub provenance: Provenance,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 pub struct FileHash {
     pub algorithm: HashAlgorithm,
     pub digest: ExternalKey,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HashAlgorithm {
     Sha1,
