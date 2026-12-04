@@ -77,7 +77,7 @@ fn fresh_migration_constraints_and_reopen() {
                 .fetch_all(&reopened.pool)
                 .await
                 .unwrap();
-        assert_eq!(migrations, [1]);
+        assert_eq!(migrations, [1, 2]);
         let mut connection = reopened.pool.acquire().await.unwrap();
         assert_setting(&mut connection).await;
         drop(connection);
@@ -97,7 +97,7 @@ fn concurrent_initializations_apply_migration_once() {
             .fetch_one(&second.pool)
             .await
             .unwrap();
-        assert_eq!(count, 1);
+        assert_eq!(count, 2);
         first.close().await;
         second.close().await;
     });
@@ -131,16 +131,19 @@ fn inaccessible_data_directory_and_invalid_database_are_preserved() {
 fn failing_upgrade_rolls_back_and_keeps_previous_database() {
     let (_root, paths) = fixture();
     block_on(async {
-        let storage = Storage::open(&paths).await.unwrap();
-        put_setting(&storage.pool).await;
-        storage.close().await;
-
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join("0001_settings.sql"),
             include_bytes!("../../migrations/0001_settings.sql"),
         )
         .unwrap();
+        let previous = Migrator::new(dir.path()).await.unwrap();
+        let storage = Storage::open_with_migrations(&paths, &previous)
+            .await
+            .unwrap();
+        put_setting(&storage.pool).await;
+        storage.close().await;
+
         std::fs::write(
             dir.path().join("0002_failure.sql"),
             include_bytes!("../../../../../tests/fixtures/storage/0002_failure.sql"),
@@ -158,7 +161,7 @@ fn failing_upgrade_rolls_back_and_keeps_previous_database() {
             .fetch_all(&storage.pool)
             .await
             .unwrap();
-        assert_eq!(versions, [1]);
+        assert_eq!(versions, [1, 2]);
         let mut connection = storage.pool.acquire().await.unwrap();
         assert_setting(&mut connection).await;
         drop(connection);

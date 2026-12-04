@@ -7,6 +7,7 @@ use crate::providers::{ContentKind, FileHash, FileId, ProjectId, VersionId};
 
 pub mod candidates;
 pub mod evaluation;
+pub mod storage;
 
 /// Assigned independently of project labels and reused across revisions.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]

@@ -33,6 +33,7 @@ impl Storage {
             .filename(database)
             .create_if_missing(true)
             .foreign_keys(true)
+            .pragma("secure_delete", "ON")
             .busy_timeout(Duration::from_secs(5))
             .disable_statement_logging();
         let pool = SqlitePoolOptions::new()
@@ -45,6 +46,14 @@ impl Storage {
         if let Err(error) = migrate(&pool, migrations).await {
             pool.close().await;
             return Err(error);
+        }
+
+        if modhub::matching::storage::DecisionStorage::new(&pool)
+            .cleanup(&tokio_util::sync::CancellationToken::new())
+            .await
+            .is_err()
+        {
+            tracing::warn!("Matching cache cleanup could not be completed");
         }
 
         Ok(Self { pool })

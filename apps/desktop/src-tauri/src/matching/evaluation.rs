@@ -9,8 +9,8 @@ use super::{
 };
 use crate::providers::{ContentKind, HashAlgorithm};
 
-const VERSION: NonZeroU32 = NonZeroU32::new(1).unwrap();
-const MAX_OBSERVATIONS: usize = 256;
+pub(super) const VERSION: NonZeroU32 = NonZeroU32::new(1).unwrap();
+pub(super) const MAX_OBSERVATIONS: usize = 256;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Rule {
@@ -119,28 +119,7 @@ pub fn evaluate(
         } else if let EvidenceKind::FileHash { digest } = &observation.kind {
             artifact |= digest.algorithm == HashAlgorithm::Sha512;
         }
-        let mut canonical = observation.clone();
-        if let EvidenceKind::FileHash { digest } = &mut canonical.kind
-            && digest
-                .digest
-                .as_str()
-                .bytes()
-                .any(|byte| byte.is_ascii_uppercase())
-        {
-            digest.digest = digest
-                .digest
-                .as_str()
-                .to_ascii_lowercase()
-                .try_into()
-                .expect("validated hexadecimal digest");
-        }
-        if canonical.left.project != pair.0 {
-            std::mem::swap(&mut canonical.left, &mut canonical.right);
-            if let EvidenceKind::IncompatibleKind { left, right } = &mut canonical.kind {
-                std::mem::swap(left, right);
-            }
-        }
-        evidence.push(canonical);
+        evidence.push(canonicalize(observation, pair));
     }
     evidence.sort_unstable();
     evidence.dedup();
@@ -176,7 +155,32 @@ pub fn evaluate(
     })
 }
 
-fn valid(observation: &MatchingEvidence, pair: &ProjectPair) -> bool {
+pub(super) fn canonicalize(observation: &MatchingEvidence, pair: &ProjectPair) -> MatchingEvidence {
+    let mut canonical = observation.clone();
+    if let EvidenceKind::FileHash { digest } = &mut canonical.kind
+        && digest
+            .digest
+            .as_str()
+            .bytes()
+            .any(|byte| byte.is_ascii_uppercase())
+    {
+        digest.digest = digest
+            .digest
+            .as_str()
+            .to_ascii_lowercase()
+            .try_into()
+            .expect("validated hexadecimal digest");
+    }
+    if canonical.left.project != pair.0 {
+        std::mem::swap(&mut canonical.left, &mut canonical.right);
+        if let EvidenceKind::IncompatibleKind { left, right } = &mut canonical.kind {
+            std::mem::swap(left, right);
+        }
+    }
+    canonical
+}
+
+pub(super) fn valid(observation: &MatchingEvidence, pair: &ProjectPair) -> bool {
     observation.applies_to(pair)
         && match &observation.kind {
             EvidenceKind::FileHash { digest } => {
