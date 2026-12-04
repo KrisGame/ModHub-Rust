@@ -12,7 +12,7 @@ pub enum Source {
 }
 
 /// Opaque identifier. Preserve case and reject empty, padded and control values.
-#[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(try_from = "String")]
 pub struct ExternalKey(String);
 
@@ -33,7 +33,7 @@ impl ExternalKey {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(tag = "source", content = "id", rename_all = "snake_case")]
 pub enum SourceId {
     Modrinth(ExternalKey),
@@ -51,7 +51,7 @@ impl SourceId {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(transparent)]
 pub struct ProjectId(pub SourceId);
 
