@@ -13,6 +13,10 @@
     "allow-next-catalog-page",
     "allow-list-catalog-categories",
     "allow-cancel-catalog-search",
+    "allow-read-project-view",
+    "allow-start-project-view",
+    "allow-close-project-view",
+    "allow-open-project-link",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]

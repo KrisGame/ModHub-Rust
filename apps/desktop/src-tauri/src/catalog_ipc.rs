@@ -1,13 +1,17 @@
 use serde::Deserialize;
 use tauri::ipc::{InvokeBody, JavaScriptChannelId, Request};
-use tauri::{State, Webview};
+use tauri::{AppHandle, State, Webview};
+use tauri_plugin_opener::OpenerExt;
 use uuid::Uuid;
 
 use crate::{
-    catalog::{Catalog, CategoryOption, Event, Query},
-    error::AppError,
+    catalog::{
+        Catalog, CategoryOption, Event, Query,
+        project_view::{ProjectData, ProjectRequest, safe_project_link},
+    },
+    error::{AppError, ErrorCode},
 };
-use modhub::providers::Source;
+use modhub::providers::{ProjectId, Source};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -34,6 +38,72 @@ struct Next {
 #[serde(deny_unknown_fields)]
 struct Categories {
     source: Source,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProjectAccess {
+    request: ProjectRequest,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProjectStart {
+    view: Uuid,
+    project: ProjectId,
+}
+
+#[tauri::command]
+pub(crate) fn start_project_view(
+    state: State<'_, Catalog>,
+    request: Request<'_>,
+) -> Result<(), AppError> {
+    let args: ProjectStart = parse(request, "start_project_view")?;
+    state.start_project_view(args.view, args.project)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProjectClose {
+    view: Uuid,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProjectLink {
+    url: String,
+}
+
+#[tauri::command]
+pub(crate) async fn read_project_view(
+    state: State<'_, Catalog>,
+    request: Request<'_>,
+) -> Result<ProjectData, AppError> {
+    let args: ProjectAccess = parse(request, "read_project_view")?;
+    state.read_project_view(args.request).await
+}
+
+#[tauri::command]
+pub(crate) fn close_project_view(
+    state: State<'_, Catalog>,
+    request: Request<'_>,
+) -> Result<(), AppError> {
+    let args: ProjectClose = parse(request, "close_project_view")?;
+    state.close_project_view(args.view);
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) fn open_project_link<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    request: Request<'_>,
+) -> Result<(), AppError> {
+    let args: ProjectLink = parse(request, "open_project_link")?;
+    let url = safe_project_link(&args.url)
+        .ok_or_else(|| AppError::invalid_request("open_project_link"))?;
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|_| AppError::new(ErrorCode::ProviderUnavailable, "open_project_link"))
 }
 
 fn parse<T: serde::de::DeserializeOwned>(

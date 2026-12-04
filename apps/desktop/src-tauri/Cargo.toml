@@ -30,6 +30,7 @@ tracing = { version = "0.1", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
 uuid = { version = "1", features = ["serde", "v4"] }
 unicode-normalization = "0.1.26"
+tauri-plugin-opener = { version = "2", default-features = false }
 
 [dev-dependencies]
 tempfile = "3"

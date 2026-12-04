@@ -119,7 +119,10 @@ dl {
 
 .catalog > input,
 .catalog-filters input,
-.catalog-filters select {
+.catalog-filters select,
+.project-fields input,
+.project-fields select,
+.project-version-picker select {
   width: 100%;
   padding: 0.5rem 0.7rem;
   border: 1px solid var(--border);
@@ -345,9 +348,110 @@ dl {
   gap: 0.45rem;
 }
 
-.catalog-table-project strong {
+.catalog-project-trigger {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 650;
+  text-align: start;
+}
+
+.catalog-project-trigger:hover,
+.project-link {
+  text-decoration: underline;
+}
+
+.catalog[hidden] {
+  display: none;
+}
+
+.project-page {
+  max-width: 52rem;
+  margin-inline: auto;
+  overflow-wrap: anywhere;
+}
+
+.project-header,
+.project-actions,
+.project-fields {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.65rem;
+  margin-block: 0.75rem;
+}
+
+.project-icon {
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  object-fit: cover;
+  border-radius: 0.35rem;
+  background: var(--control);
+}
+
+.project-actions button[aria-pressed="true"] {
+  border-color: var(--accent);
+}
+
+.project-fields label,
+.project-version-picker {
+  display: grid;
+  gap: 0.3rem;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.project-version-picker select {
+  width: min(100%, 38rem);
+}
+
+.project-description pre {
+  overflow: auto;
+}
+
+.project-gallery {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
+  gap: 0.5rem;
+}
+
+.project-gallery button {
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+}
+
+.project-gallery img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.project-gallery-preview {
+  margin-inline: 0;
+}
+
+.project-gallery-preview img {
+  display: block;
+  max-width: 100%;
+  max-height: 65vh;
+  object-fit: contain;
+}
+
+.project-file-option {
+  display: flex;
+  align-items: baseline;
+  gap: 0.4rem;
 }
 
 @media (prefers-reduced-motion: reduce) {

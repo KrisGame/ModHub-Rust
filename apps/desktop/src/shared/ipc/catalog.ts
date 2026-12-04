@@ -37,7 +37,12 @@ export interface Filters {
   sort?: (typeof sorts)[number];
 }
 export type PageState = "more" | "end" | "limited" | "unknown";
-export type ProjectId = { source: Source; id: string | number };
+export type SourceId = { source: Source; id: string | number };
+export type ProjectId = SourceId & { readonly entity?: "project" };
+
+export function sourceIdKey(id: SourceId): string {
+  return JSON.stringify([id.source, id.id]);
+}
 export interface Membership {
   canonicalId: string;
   projects: [ProjectId, ProjectId];

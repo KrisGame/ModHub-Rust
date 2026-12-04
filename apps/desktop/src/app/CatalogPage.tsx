@@ -1,14 +1,23 @@
-import { useEffect, useRef, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { useTranslate } from "../shared/i18n/LocaleProvider";
 import {
   cancelCatalogSearch,
   nextCatalogPage,
+  sourceIdKey,
   sources,
   startCatalogSearch,
 } from "../shared/ipc/catalog";
 import type { Filters, Source } from "../shared/ipc/catalog";
 import { normalizeIpcError } from "../shared/ipc/app-error";
-import { ErrorState } from "../shared/ui/RequestStatus";
+import { ErrorState, LoadingState } from "../shared/ui/RequestStatus";
 import {
   applyUpdate,
   pageToRequest,
@@ -19,9 +28,10 @@ import type { SearchState } from "./catalog-state";
 import { CatalogFilters, sourceName } from "./CatalogFilters";
 import { CatalogResults } from "./CatalogResults";
 import { catalogViews } from "./catalog-layout";
-import type { CatalogView } from "./catalog-layout";
+import type { CatalogCard, CatalogView } from "./catalog-layout";
 import type { Card } from "../shared/ipc/catalog";
 
+const ProjectPage = lazy(() => import("./ProjectPage"));
 const emptyCards: Card[] = [];
 const viewLabels = {
   grid: "catalogGrid",
@@ -36,6 +46,33 @@ export function CatalogPage({ visible }: { visible: boolean }) {
   const [filters, setFilters] = useState<Filters>({});
   const [state, setState] = useState<SearchState>();
   const [view, setView] = useState<CatalogView>("grid");
+  const [opened, setOpened] = useState<string>();
+  const savedScroll = useRef<number>(undefined);
+  const focusOnReturn = useRef<HTMLButtonElement>(undefined);
+  const project =
+    opened &&
+    state?.cards.find((card) =>
+      (card.listings ?? [card]).some(
+        (listing) => sourceIdKey(listing.id) === opened,
+      ),
+    );
+
+  const openProject = useCallback(
+    (card: CatalogCard, trigger: HTMLButtonElement) => {
+      savedScroll.current = window.scrollY;
+      focusOnReturn.current = trigger;
+      setOpened(sourceIdKey(card.id));
+    },
+    [],
+  );
+
+  useLayoutEffect(() => {
+    if (project || !visible || savedScroll.current === undefined) return;
+    focusOnReturn.current?.focus({ preventScroll: true });
+    window.scrollTo({ top: savedScroll.current, behavior: "instant" });
+    savedScroll.current = undefined;
+    focusOnReturn.current = undefined;
+  }, [project, visible]);
   const active = useRef<string>(undefined);
   const pageCalls = useRef(new Map<Source, number>());
   const constrained = Boolean(
@@ -146,8 +183,8 @@ export function CatalogPage({ visible }: { visible: boolean }) {
     });
   }
 
-  return (
-    <section className="catalog">
+  const catalog = (
+    <section className="catalog" hidden={Boolean(project)}>
       <label htmlFor="catalog-query">{t("catalogQuery")}</label>
       <input
         id="catalog-query"
@@ -281,8 +318,19 @@ export function CatalogPage({ visible }: { visible: boolean }) {
         key={state?.id}
         cards={state?.cards ?? emptyCards}
         view={view}
-        visible={visible}
+        visible={visible && !project}
+        onOpen={openProject}
       />
     </section>
+  );
+  return (
+    <>
+      {catalog}
+      {project && (
+        <Suspense fallback={<LoadingState label={t("projectLoading")} />}>
+          <ProjectPage card={project} onBack={() => setOpened(undefined)} />
+        </Suspense>
+      )}
+    </>
   );
 }

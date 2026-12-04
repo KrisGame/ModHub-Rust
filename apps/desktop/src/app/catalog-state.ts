@@ -5,7 +5,7 @@ import type {
   Source,
   Update,
 } from "../shared/ipc/catalog";
-import { sourceProjectKey } from "./catalog-layout";
+import { sourceIdKey } from "../shared/ipc/catalog";
 import type { CatalogCard } from "./catalog-layout";
 
 type SourceStatus = Outcome & { page: number };
@@ -80,13 +80,13 @@ function reconcile(
 ): CatalogCard[] {
   if (!matches.length) return listings;
   const positions = new Map(
-    listings.map((card, index) => [sourceProjectKey(card.id), index]),
+    listings.map((card, index) => [sourceIdKey(card.id), index]),
   );
   const existing = new Map(previous.map((card) => [card.canonicalId, card]));
   const cards: (CatalogCard | undefined)[] = [...listings];
   for (const { projects, canonicalId } of matches) {
-    const primary = positions.get(sourceProjectKey(projects[0]));
-    const secondary = positions.get(sourceProjectKey(projects[1]));
+    const primary = positions.get(sourceIdKey(projects[0]));
+    const secondary = positions.get(sourceIdKey(projects[1]));
     if (primary === undefined || secondary === undefined) continue;
     const index = Math.min(primary, secondary);
     const first = listings[primary];
@@ -98,7 +98,7 @@ function reconcile(
         : {
             ...first,
             canonicalId,
-            anchorKey: sourceProjectKey(listings[index].id),
+            anchorKey: sourceIdKey(listings[index].id),
             listings: [first, second],
           };
     cards[Math.max(primary, secondary)] = undefined;

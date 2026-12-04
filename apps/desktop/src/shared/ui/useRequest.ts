@@ -3,29 +3,27 @@ import { createAppError } from "../ipc/app-error";
 import type { IpcResult } from "../ipc/app-error";
 
 export function useRequest<T>(
-  request: () => Promise<IpcResult<T>>,
+  request: (signal: AbortSignal) => Promise<IpcResult<T>>,
   { keepResultOnRetry = false } = {},
 ) {
   const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<IpcResult<T> | null>(null);
 
   useEffect(() => {
-    let current = true;
+    const requestScope = new AbortController();
 
     async function run() {
       let next: IpcResult<T>;
       try {
-        next = await request();
+        next = await request(requestScope.signal);
       } catch {
         next = { ok: false, error: createAppError("UI_FAILURE") };
       }
-      if (current) setResult(next);
+      if (!requestScope.signal.aborted) setResult(next);
     }
 
     void run();
-    return () => {
-      current = false;
-    };
+    return () => requestScope.abort();
   }, [request, attempt]);
 
   function retry() {

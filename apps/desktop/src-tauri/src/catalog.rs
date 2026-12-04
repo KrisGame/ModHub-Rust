@@ -26,6 +26,7 @@ const MAX_PAGES: u8 = 20;
 const MAX_KEY_BYTES: usize = 128;
 
 mod filters;
+pub(crate) mod project_view;
 mod relevance;
 use filters::{CatalogSort, Filters};
 use relevance::SearchText;
@@ -87,7 +88,7 @@ enum PageState {
 }
 
 #[derive(Serialize)]
-struct Card {
+pub(crate) struct Card {
     id: ProjectId,
     title: String,
     summary: Option<String>,
@@ -150,6 +151,7 @@ pub(crate) struct Catalog {
     inbox: Arc<Inbox>,
     providers: [(Source, Provider); 3],
     categories_slot: Semaphore,
+    project_views: project_view::ProjectViews,
     closed: CancellationToken,
     worker: tokio::sync::Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
 }
@@ -179,6 +181,7 @@ impl Catalog {
             inbox,
             providers,
             categories_slot: Semaphore::new(1),
+            project_views: project_view::ProjectViews::new(),
             closed: CancellationToken::new(),
             worker: tokio::sync::Mutex::new(Some(worker)),
         }
@@ -631,11 +634,10 @@ fn collect_page(
 
 fn card_from_project(item: &Project) -> Card {
     let fields = &item.provenance.source_metadata;
-    let (author, icon, hosts): (_, _, &[_]) = match item.id.0.source() {
+    let (author, icon) = match item.id.0.source() {
         Source::Modrinth => (
             fields.get("author").and_then(|value| value.as_str()),
             fields.get("icon_url").and_then(|value| value.as_str()),
-            &["cdn.modrinth.com"],
         ),
         Source::Curseforge => (
             fields
@@ -646,21 +648,10 @@ fn card_from_project(item: &Project) -> Card {
             fields
                 .get("logo")
                 .and_then(|value| value["thumbnailUrl"].as_str()),
-            &["media.forgecdn.net", "mediafilez.forgecdn.net"],
         ),
-        Source::Local => (None, None, &[]),
+        Source::Local => (None, None),
     };
-    let icon_url = icon.filter(|raw| raw.len() <= 512).and_then(|raw| {
-        let url = reqwest::Url::parse(raw).ok()?;
-        (url.scheme() == "https"
-            && url.host_str().is_some_and(|host| hosts.contains(&host))
-            && url.port().is_none()
-            && url.username().is_empty()
-            && url.password().is_none()
-            && url.query().is_none()
-            && url.fragment().is_none())
-        .then(|| url.into())
-    });
+    let icon_url = icon.and_then(|raw| catalog_image(raw, item.id.0.source()));
     let kinds: Vec<_> = item
         .kinds
         .iter()
@@ -690,6 +681,26 @@ fn card_from_project(item: &Project) -> Card {
         loaders,
         icon_url,
     }
+}
+
+fn catalog_image(raw: &str, source: Source) -> Option<String> {
+    let hosts: &[_] = match source {
+        Source::Modrinth => &["cdn.modrinth.com"],
+        Source::Curseforge => &["media.forgecdn.net", "mediafilez.forgecdn.net"],
+        Source::Local => return None,
+    };
+    if raw.len() > 512 {
+        return None;
+    }
+    let url = reqwest::Url::parse(raw).ok()?;
+    (url.scheme() == "https"
+        && url.host_str().is_some_and(|host| hosts.contains(&host))
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none())
+    .then(|| url.into())
 }
 
 fn listing_facets(item: &Project) -> (Vec<String>, Vec<Loader>) {

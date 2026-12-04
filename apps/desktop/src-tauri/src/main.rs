@@ -28,7 +28,11 @@ fn with_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builde
         catalog_ipc::start_catalog_search,
         catalog_ipc::next_catalog_page,
         catalog_ipc::list_catalog_categories,
-        catalog_ipc::cancel_catalog_search
+        catalog_ipc::cancel_catalog_search,
+        catalog_ipc::read_project_view,
+        catalog_ipc::start_project_view,
+        catalog_ipc::close_project_view,
+        catalog_ipc::open_project_link
     ])
 }
 
@@ -78,7 +82,12 @@ fn main() {
     {
         eprintln!("ModHub diagnostic subscriber could not be initialized");
     }
-    with_commands(tauri::Builder::default())
+    let builder = tauri::Builder::default().plugin(
+        tauri_plugin_opener::Builder::new()
+            .open_js_links_on_click(false)
+            .build(),
+    );
+    with_commands(builder)
         .setup(|app| {
             let storage = AppPaths::resolve(app)
                 .and_then(|paths| tauri::async_runtime::block_on(Storage::open(&paths)));
@@ -187,6 +196,21 @@ mod tests {
         assert!(!error.to_string().contains("fixture"));
         let cancel = json!({"requestId":id});
         assert!(get_ipc_response(&main, request("cancel_catalog_search", cancel.clone())).is_ok());
+        let unsafe_link = json!({"url":"file:///fixture"});
+        let error =
+            get_ipc_response(&main, request("open_project_link", unsafe_link.clone())).unwrap_err();
+        assert_eq!(error["code"], "INVALID_REQUEST");
+        let close_project = json!({"view":id});
+        let project_start = json!({"view":id,"project":{"source":"local","id":"fixture"}});
+        assert!(
+            get_ipc_response(&main, request("start_project_view", project_start.clone())).is_ok()
+        );
+        assert!(
+            get_ipc_response(&main, request("close_project_view", close_project.clone())).is_ok()
+        );
+        let stale = json!({"request":{"action":"overview","view":id}});
+        let error = get_ipc_response(&main, request("read_project_view", stale)).unwrap_err();
+        assert_eq!(error["code"], "PROVIDER_CANCELLED");
         let mut valid = start;
         valid["query"]["sources"] = json!(["local"]);
         for (command, payload) in [
@@ -197,6 +221,13 @@ mod tests {
             ),
             ("list_catalog_categories", json!({"source":"local"})),
             ("cancel_catalog_search", cancel),
+            (
+                "read_project_view",
+                json!({"request":{"action":"versions","view":id,"offset":0}}),
+            ),
+            ("close_project_view", close_project),
+            ("start_project_view", project_start),
+            ("open_project_link", unsafe_link),
         ] {
             assert!(get_ipc_response(&other, request(command, payload.clone())).is_err());
             let mut remote = request(command, payload);

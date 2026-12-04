@@ -12,6 +12,10 @@ fn main() {
             "next_catalog_page",
             "list_catalog_categories",
             "cancel_catalog_search",
+            "read_project_view",
+            "start_project_view",
+            "close_project_view",
+            "open_project_link",
         ]));
     tauri_build::try_build(attributes).expect("failed to configure the ModHub application");
 }

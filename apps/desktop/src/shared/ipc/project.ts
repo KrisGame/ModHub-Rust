@@ -1,0 +1,112 @@
+import { invoke } from "@tauri-apps/api/core";
+import { createAppError, normalizeIpcError } from "./app-error";
+import type { IpcResult } from "./app-error";
+import type { Card, ProjectId, SourceId } from "./catalog";
+
+type Channel = "release" | "beta" | "alpha" | { other: string };
+type Loader = string | { other: string };
+export type VersionId = SourceId & { readonly entity?: "version" };
+
+export interface ProjectVersion {
+  id: VersionId;
+  name: string | null;
+  number: string | null;
+  game_versions: string[] | null;
+  loaders: Loader[] | null;
+  channel: Channel | null;
+  published_at_unix_ms: number | null;
+}
+
+export interface ProjectFile {
+  id: { version: VersionId; external_file: string };
+  filename: string;
+  size_bytes: number | null;
+  hashes: { algorithm: string | { other: string }; digest: string }[];
+  policy: "direct" | "manual" | "blocked" | "unknown";
+  manual_url: string | null;
+}
+
+export interface ProjectImage {
+  url: string;
+  caption: string | null;
+}
+
+interface Requests {
+  overview: Record<string, never>;
+  versions: { offset: number };
+  files: { version: VersionId };
+}
+
+interface Responses {
+  overview: {
+    project: Pick<Card, "id" | "title" | "summary" | "kind" | "author"> & {
+      icon_url: string | null;
+    };
+    description: string | null;
+    license: string | null;
+    links: { kind: "website" | "source" | "issues" | "wiki"; url: string }[];
+    gallery: ProjectImage[];
+  };
+  versions: { versions: ProjectVersion[]; next: number | null };
+  files: { files: ProjectFile[]; changelog: string | null };
+}
+
+export async function readProject<K extends keyof Requests>(
+  action: K,
+  view: string,
+  input: Requests[K],
+): Promise<IpcResult<Responses[K]>> {
+  try {
+    const data = await invoke<Responses[K] & { action: K }>(
+      "read_project_view",
+      {
+        request: { action, view, ...input },
+      },
+    );
+    if (data.action !== action) throw new Error("Unexpected project response");
+    return { ok: true, data };
+  } catch (error) {
+    return { ok: false, error: normalizeIpcError(error) };
+  }
+}
+
+let previousRegistration: Promise<unknown> = Promise.resolve();
+
+export async function openProject(
+  view: string,
+  project: ProjectId,
+  signal: AbortSignal,
+): Promise<IpcResult<Responses["overview"]>> {
+  const close = () =>
+    invoke("close_project_view", { view }).catch(() => undefined);
+  // Order registration only. Requests to the providers may overlap during cancellation.
+  const registration = previousRegistration.then(async () => {
+    if (signal.aborted) return false;
+    await invoke("start_project_view", { view, project });
+    if (signal.aborted) {
+      await close();
+      return false;
+    }
+    signal.addEventListener("abort", () => void close(), { once: true });
+    return true;
+  });
+  previousRegistration = registration.catch(() => undefined);
+  try {
+    if ((await registration) && !signal.aborted) {
+      const result = await readProject("overview", view, {});
+      if (!signal.aborted) return result;
+    }
+    return { ok: false, error: createAppError("PROVIDER_CANCELLED") };
+  } catch (error) {
+    return { ok: false, error: normalizeIpcError(error) };
+  }
+}
+
+export async function openProjectLink(url: string): Promise<IpcResult<void>> {
+  try {
+    await invoke("open_project_link", { url });
+    return { ok: true, data: undefined };
+  } catch (error) {
+    return { ok: false, error: normalizeIpcError(error) };
+  }
+}

@@ -1,13 +1,13 @@
 import { memo, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslate } from "../shared/i18n/LocaleProvider";
 import type { Card } from "../shared/ipc/catalog";
+import { sourceIdKey } from "../shared/ipc/catalog";
 import { kindLabels, sourceName } from "./CatalogFilters";
 import {
   captureAnchor,
   catalogLayout,
   projectKey,
   restoreAnchor,
-  sourceProjectKey,
   visibleRange,
 } from "./catalog-layout";
 import type { Anchor, CatalogCard, CatalogView } from "./catalog-layout";
@@ -62,11 +62,13 @@ const ProjectResult = memo(function ProjectResult({
   table,
   index,
   count,
+  onOpen,
 }: {
   card: CatalogCard;
   table: boolean;
   index: number;
   count: number;
+  onOpen: (card: CatalogCard, trigger: HTMLButtonElement) => void;
 }) {
   const t = useTranslate();
   const title = card.title.trim() || t("catalogUntitled");
@@ -83,6 +85,16 @@ const ProjectResult = memo(function ProjectResult({
     : t("catalogUnknownMetadata");
   const author = card.author || t("catalogUnknownMetadata");
   const icon = <ProjectIcon key={card.iconUrl} url={card.iconUrl} />;
+  const trigger = (
+    <button
+      type="button"
+      className="catalog-project-trigger"
+      title={title}
+      onClick={(event) => onOpen(card, event.currentTarget)}
+    >
+      {title}
+    </button>
+  );
   if (table)
     return (
       <div
@@ -93,7 +105,7 @@ const ProjectResult = memo(function ProjectResult({
       >
         <div role="cell" className="catalog-table-project">
           {icon}
-          <strong title={title}>{title}</strong>
+          {trigger}
         </div>
         <div role="cell" title={author}>
           {author}
@@ -123,7 +135,7 @@ const ProjectResult = memo(function ProjectResult({
     >
       {icon}
       <div className="catalog-card-content">
-        <h2 title={title}>{title}</h2>
+        <h2>{trigger}</h2>
         <span className="catalog-card-meta" title={details}>
           {source} · {kind} · {author}
         </span>
@@ -137,10 +149,12 @@ export const CatalogResults = memo(function CatalogResults({
   cards,
   view,
   visible,
+  onOpen,
 }: {
   cards: CatalogCard[];
   view: CatalogView;
   visible: boolean;
+  onOpen: (card: CatalogCard, trigger: HTMLButtonElement) => void;
 }) {
   const t = useTranslate();
   const viewport = useRef<HTMLDivElement>(null);
@@ -151,7 +165,7 @@ export const CatalogResults = memo(function CatalogResults({
     const map = new Map<string, string>();
     for (const card of cards)
       for (const listing of card.listings ?? [])
-        map.set(sourceProjectKey(listing.id), projectKey(card));
+        map.set(sourceIdKey(listing.id), projectKey(card));
     return map;
   }, [cards]);
   const layout = catalogLayout(view, size.width);
@@ -265,6 +279,7 @@ export const CatalogResults = memo(function CatalogResults({
                   table={table}
                   index={index + column}
                   count={cards.length}
+                  onOpen={onOpen}
                 />
               ));
             return (

@@ -1,4 +1,5 @@
-import type { Card, ProjectId } from "../shared/ipc/catalog";
+import { sourceIdKey } from "../shared/ipc/catalog";
+import type { Card } from "../shared/ipc/catalog";
 
 export interface CatalogCard extends Card {
   canonicalId?: string;
@@ -18,12 +19,8 @@ export interface Anchor {
   offset: number;
 }
 
-export function sourceProjectKey(id: ProjectId): string {
-  return JSON.stringify([id.source, id.id]);
-}
-
 export function projectKey(card: CatalogCard): string {
-  return card.anchorKey ?? sourceProjectKey(card.id);
+  return card.anchorKey ?? sourceIdKey(card.id);
 }
 
 export function catalogLayout(view: CatalogView, width: number): Layout {
