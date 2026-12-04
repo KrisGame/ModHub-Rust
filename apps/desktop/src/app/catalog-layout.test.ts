@@ -57,6 +57,22 @@ describe("catalog layout", () => {
     expect(restoreAnchor([], layout, anchor, 200)).toBe(0);
   });
 
+  it.each(catalogViews)(
+    "restores a removed duplicate to its surviving %s slot",
+    (view) => {
+      const layout = catalogLayout(view, 650);
+      const top = 36 * layout.stride + 13;
+      const anchor = captureAnchor(keys, layout, top)!;
+      const survivor = keys[4 * layout.columns];
+      const aliases = new Map([[anchor.key, survivor]]);
+      const merged = keys.filter((key) => key !== anchor.key);
+      expect(restoreAnchor(merged, layout, anchor, 250, aliases)).toBe(
+        4 * layout.stride + 13,
+      );
+      expect(restoreAnchor(keys, layout, anchor, 250)).toBe(top);
+    },
+  );
+
   it.each([100, 240, 720, 1000])(
     "bounds mounted results for %i projects",
     (count) => {

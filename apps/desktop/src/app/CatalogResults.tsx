@@ -7,9 +7,36 @@ import {
   catalogLayout,
   projectKey,
   restoreAnchor,
+  sourceProjectKey,
   visibleRange,
 } from "./catalog-layout";
-import type { Anchor, CatalogView } from "./catalog-layout";
+import type { Anchor, CatalogCard, CatalogView } from "./catalog-layout";
+
+function listingDetails(listing: Card, t: ReturnType<typeof useTranslate>) {
+  const types = listing.kinds?.map((kind) => t(kindLabels[kind])).join(", ");
+  const versions = listing.gameVersions?.join(", ");
+  const loaders = listing.loaders
+    ?.map(
+      (loader) =>
+        ({
+          fabric: "Fabric",
+          forge: "Forge",
+          neo_forge: "NeoForge",
+          quilt: "Quilt",
+        })[loader],
+    )
+    .join(", ");
+  return [
+    sourceName(listing.id.source, t),
+    listing.title,
+    types,
+    loaders,
+    versions,
+    ...(loaders || versions ? [t("catalogListingFacets")] : []),
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
 
 const ProjectIcon = memo(function ProjectIcon({ url }: { url?: string }) {
   const [failed, setFailed] = useState(false);
@@ -36,7 +63,7 @@ const ProjectResult = memo(function ProjectResult({
   index,
   count,
 }: {
-  card: Card;
+  card: CatalogCard;
   table: boolean;
   index: number;
   count: number;
@@ -44,7 +71,13 @@ const ProjectResult = memo(function ProjectResult({
   const t = useTranslate();
   const title = card.title.trim() || t("catalogUntitled");
   const summary = card.summary?.trim() || t("catalogNoSummary");
-  const source = sourceName(card.id.source, t);
+  const sources = card.listings ?? [card];
+  const source = sources
+    .map((listing) => sourceName(listing.id.source, t))
+    .join(" · ");
+  const details = sources
+    .map((listing) => listingDetails(listing, t))
+    .join("\n\n");
   const kind = card.kind
     ? t(kindLabels[card.kind])
     : t("catalogUnknownMetadata");
@@ -68,7 +101,13 @@ const ProjectResult = memo(function ProjectResult({
         <div role="cell" title={kind}>
           {kind}
         </div>
-        <div role="cell">{source}</div>
+        <div role="cell" className="catalog-table-sources" title={details}>
+          {sources.map((listing) => (
+            <span key={listing.id.source}>
+              {sourceName(listing.id.source, t)}
+            </span>
+          ))}
+        </div>
         <div role="cell" title={summary}>
           {summary}
         </div>
@@ -85,10 +124,7 @@ const ProjectResult = memo(function ProjectResult({
       {icon}
       <div className="catalog-card-content">
         <h2 title={title}>{title}</h2>
-        <span
-          className="catalog-card-meta"
-          title={[source, kind, author].join(" · ")}
-        >
+        <span className="catalog-card-meta" title={details}>
           {source} · {kind} · {author}
         </span>
         <p title={summary}>{summary}</p>
@@ -102,7 +138,7 @@ export const CatalogResults = memo(function CatalogResults({
   view,
   visible,
 }: {
-  cards: Card[];
+  cards: CatalogCard[];
   view: CatalogView;
   visible: boolean;
 }) {
@@ -111,6 +147,13 @@ export const CatalogResults = memo(function CatalogResults({
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [top, setTop] = useState(0);
   const keys = useMemo(() => cards.map(projectKey), [cards]);
+  const aliases = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const card of cards)
+      for (const listing of card.listings ?? [])
+        map.set(sourceProjectKey(listing.id), projectKey(card));
+    return map;
+  }, [cards]);
   const layout = catalogLayout(view, size.width);
   const { columns, stride } = layout;
   const table = view === "table";
@@ -144,14 +187,20 @@ export const CatalogResults = memo(function CatalogResults({
     const old = anchor.current;
     const layout = { columns, stride };
     if (old)
-      node.scrollTop = restoreAnchor(keys, layout, old, size.height - inset);
+      node.scrollTop = restoreAnchor(
+        keys,
+        layout,
+        old,
+        size.height - inset,
+        aliases,
+      );
     node.scrollLeft = table ? scrollLeft.current : 0;
     setTop(node.scrollTop);
     // Keep the original project ID when it shares a row with an earlier card in a wider grid.
-    if (!old || !keys.includes(old.key)) {
+    if (!old || (!keys.includes(old.key) && !aliases.has(old.key))) {
       anchor.current = captureAnchor(keys, layout, node.scrollTop);
     }
-  }, [visible, view, size, keys, columns, stride, inset, table]);
+  }, [visible, view, size, keys, columns, stride, inset, table, aliases]);
 
   if (!cards.length) return null;
   const { start, end, rows } = visibleRange(

@@ -102,13 +102,17 @@ pub struct CandidateIndex {
 /// Run one operation over already authorized metadata. The index is borrowed,
 /// cannot be retained by the caller, and has no snapshot or serialization API.
 pub fn with_candidate_index<R>(operation: impl FnOnce(&mut CandidateIndex) -> R) -> R {
-    operation(&mut CandidateIndex {
-        entries: BTreeMap::new(),
-        postings: BTreeMap::new(),
-    })
+    operation(&mut CandidateIndex::new())
 }
 
 impl CandidateIndex {
+    pub(super) fn new() -> Self {
+        Self {
+            entries: BTreeMap::new(),
+            postings: BTreeMap::new(),
+        }
+    }
+
     pub fn upsert(&mut self, project: &Project, signals: Signals<'_>) -> Result<(), IndexError> {
         if self.entries.len() >= MAX_PROJECTS && !self.entries.contains_key(&project.id) {
             return Err(IndexError::Capacity);

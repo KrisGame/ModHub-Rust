@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseUpdate } from "../shared/ipc/catalog";
+import { projectKey } from "./catalog-layout";
 import {
   applyUpdate,
   pageToRequest,
@@ -12,6 +13,7 @@ function ready(
   source: "modrinth" | "curseforge",
   page = 1,
   next = "more",
+  matches?: unknown[],
 ) {
   return parseUpdate({
     request_id: id,
@@ -19,6 +21,7 @@ function ready(
     status: "ready",
     page,
     next,
+    matches,
     projects: [
       {
         id: { source, id: source === "modrinth" ? "1" : 1 },
@@ -29,7 +32,56 @@ function ready(
   })!;
 }
 
+const membership = {
+  canonical_id: "12345678-1234-4234-8234-123456789abc",
+  projects: [
+    { source: "modrinth", id: "1" },
+    { source: "curseforge", id: 1 },
+  ],
+};
+
 describe("catalog results", () => {
+  it("uses provider-primary metadata and retains the first slot through merge and split", () => {
+    const loading = pendingSearch("current", ["modrinth", "curseforge"]);
+    const partial = applyUpdate(loading, ready("current", "curseforge"));
+    const finished = applyUpdate(
+      partial,
+      ready("current", "modrinth", 1, "end", [membership]),
+    );
+    expect(finished.cards).toHaveLength(1);
+    expect(finished.cards[0].id.source).toBe("modrinth");
+    expect(finished.cards[0].canonicalId).toBe(membership.canonical_id);
+    expect(
+      finished.cards[0].listings?.map((listing) => listing.id.source),
+    ).toEqual(["modrinth", "curseforge"]);
+    expect(projectKey(finished.cards[0])).toBe(projectKey(partial.cards[0]));
+    const expired = parseUpdate({ request_id: "current", matches: [] })!;
+    const split = applyUpdate(finished, expired);
+    expect(split.cards).toEqual(finished.listings);
+    expect(split.cards[0]).toBe(partial.cards[0]);
+    const replacement = pendingSearch("replacement", ["modrinth"]);
+    expect(applyUpdate(replacement, expired)).toBe(replacement);
+  });
+
+  it("rejects overlapping or foreign memberships from IPC", () => {
+    expect(
+      ready("current", "modrinth", 1, "end", [
+        membership,
+        {
+          ...membership,
+          canonical_id: "22345678-1234-4234-8234-123456789abc",
+        },
+      ]),
+    ).toBeUndefined();
+    expect(
+      ready("current", "modrinth", 1, "end", [
+        {
+          ...membership,
+          projects: [membership.projects[0], { source: "local", id: "1" }],
+        },
+      ]),
+    ).toBeUndefined();
+  });
   it("appends partial results and keeps the first results in place", () => {
     const loading = pendingSearch("current", ["modrinth", "curseforge"]);
     const partial = applyUpdate(loading, ready("current", "curseforge"));

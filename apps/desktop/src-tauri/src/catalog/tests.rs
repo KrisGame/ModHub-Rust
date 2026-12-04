@@ -4,6 +4,7 @@ use modhub::providers::{
     Operation, Page, Pagination, Project, ProviderFuture, SearchRequest, Sort, Version, VersionId,
 };
 use serde_json::json;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::mpsc;
 
 #[test]
@@ -16,7 +17,7 @@ fn card_uses_public_bounded_metadata_and_rejects_untrusted_icon_urls() {
         "icon_url".into(),
         json!("https://cdn.modrinth.com/data/item/icon.png"),
     );
-    let card = card_from_project(entry.clone());
+    let card = card_from_project(&entry);
     assert_eq!(card.author.as_deref(), Some("Author"));
     assert_eq!(card.kind, Some(ContentKind::Mod));
     assert!(card.icon_url.is_some());
@@ -31,7 +32,7 @@ fn card_uses_public_bounded_metadata_and_rejects_untrusted_icon_urls() {
             .provenance
             .source_metadata
             .insert("icon_url".into(), json!(url));
-        assert!(card_from_project(entry.clone()).icon_url.is_none());
+        assert!(card_from_project(&entry).icon_url.is_none());
     }
 }
 
@@ -123,6 +124,175 @@ fn project(id: &str, downloads: Option<u32>) -> Project {
         "provenance": {"source_metadata": {"downloads": downloads}}
     }))
     .unwrap()
+}
+
+fn linked_project(source: Source, number: u32) -> Project {
+    let slug = format!("fixture-{number}");
+    let time = time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000;
+    let (id, official_url, metadata) = match source {
+        Source::Modrinth => (
+            json!({"source":source,"id":slug}),
+            None,
+            json!({"source_url":format!("https://www.curseforge.com/minecraft/mc-mods/{slug}")}),
+        ),
+        Source::Curseforge => (
+            json!({"source":source,"id":number}),
+            Some(format!(
+                "https://www.curseforge.com/minecraft/mc-mods/{slug}"
+            )),
+            json!({"sourceUrl":format!("https://modrinth.com/mod/{slug}")}),
+        ),
+        Source::Local => unreachable!(),
+    };
+    serde_json::from_value(json!({
+        "id":id, "title":slug, "slug":slug, "kinds":["mod"],
+        "provenance":{
+            "fetched_at_unix_ms":time as u64,
+            "official_url":official_url,
+            "source_metadata":metadata
+        },
+    }))
+    .unwrap()
+}
+
+#[test]
+fn delayed_source_pagination_and_invalidation_publish_atomic_membership() {
+    tauri::async_runtime::block_on(async {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let release = Arc::new(Notify::new());
+            let calls = Arc::new(AtomicUsize::new(0));
+            let catalog = Catalog::with_providers([
+                fixture(Source::Modrinth, {
+                    let calls = calls.clone();
+                    move |_| {
+                        calls.fetch_add(1, Ordering::Relaxed);
+                        Box::pin(async { Ok(page(vec![linked_project(Source::Modrinth, 1)])) })
+                    }
+                }),
+                fixture(Source::Curseforge, {
+                    let calls = calls.clone();
+                    let release = release.clone();
+                    move |request| {
+                        calls.fetch_add(1, Ordering::Relaxed);
+                        let release = release.clone();
+                        Box::pin(async move {
+                            let PageRequest::Offset { offset, limit } = request.page else { unreachable!() };
+                            let mut result = page(vec![linked_project(Source::Curseforge, if offset == 0 { 2 } else { 1 })]);
+                            if offset < 2 {
+                                result.continuation = Continuation::Next { page: PageRequest::Offset { offset: offset + 1, limit } };
+                            }
+                            match offset {
+                                0 => release.notified().await,
+                                2 => result.items[0].provenance.source_metadata.clear(),
+                                _ => {}
+                            }
+                            Ok(result)
+                        })
+                    }
+                }),
+                (Source::Local, Err(SourceError::Disabled)),
+            ]);
+            let (send, mut recv) = mpsc::unbounded_channel();
+            let request_id = Uuid::new_v4();
+            catalog.start(Query {
+                request_id, query: "fixture".into(),
+                sources: vec![Source::Modrinth, Source::Curseforge],
+                filters: Filters::default(),
+            }, Box::new(move |event| send.send(event).is_ok())).unwrap();
+            let Some(Event::Page(first)) = recv.recv().await else { panic!("missing first page") };
+            assert_eq!(first.source, Source::Modrinth);
+            assert!(matches!(first.outcome, Outcome::Ready { matches: None, .. }));
+            release.notify_one();
+            let Some(Event::Page(delayed)) = recv.recv().await else { panic!("missing delayed page") };
+            assert_eq!(delayed.source, Source::Curseforge);
+            assert!(matches!(delayed.outcome, Outcome::Ready { matches: None, .. }));
+            assert!(catalog.next(request_id, Source::Curseforge, 2));
+            let Some(Event::Page(second)) = recv.recv().await else { panic!("missing second page") };
+            assert!(matches!(second.outcome, Outcome::Ready { matches: Some(ref pairs), .. } if pairs.len() == 1));
+            assert!(catalog.next(request_id, Source::Curseforge, 3));
+            let Some(Event::Page(third)) = recv.recv().await else { panic!("missing third page") };
+            assert!(matches!(third.outcome, Outcome::Ready { projects, matches: Some(ref pairs), .. } if projects.is_empty() && pairs.is_empty()));
+            assert_eq!(calls.load(Ordering::Relaxed), 4);
+            catalog.cancel(request_id);
+            assert!(!catalog.next(request_id, Source::Curseforge, 4));
+            catalog.shutdown().await;
+        }).await.unwrap();
+    });
+}
+
+#[test]
+fn listing_facets_keep_source_values_separate_and_deduplicated() {
+    let mut m = linked_project(Source::Modrinth, 1);
+    m.game_versions = Some(vec![
+        modhub::providers::GameVersion(
+            "1.21".to_owned().try_into().unwrap()
+        );
+        2
+    ]);
+    m.loaders = Some(vec![Loader::Fabric, Loader::Fabric]);
+    let mut c = linked_project(Source::Curseforge, 1);
+    let indexes = json!([{"gameVersion":"1.20.1","modLoader":1}]);
+    c.provenance
+        .source_metadata
+        .insert("latestFilesIndexes".into(), indexes.clone());
+    c.provenance
+        .source_metadata
+        .insert("latestEarlyAccessFilesIndexes".into(), indexes);
+    let (m, c) = (card_from_project(&m), card_from_project(&c));
+    assert_eq!(m.loaders, [Loader::Fabric]);
+    assert_eq!(c.loaders, [Loader::Forge]);
+    assert_eq!(m.game_versions, ["1.21"]);
+    assert_eq!(c.game_versions, ["1.20.1"]);
+}
+
+#[test]
+fn matching_overhead_for_full_catalog_window() {
+    use std::{hint::black_box, time::Instant};
+
+    let pages: Vec<_> = (0..20)
+        .flat_map(|index| {
+            [Source::Modrinth, Source::Curseforge].map(move |source| {
+                (
+                    source,
+                    (1..=12)
+                        .map(|id| linked_project(source, index * 12 + id))
+                        .collect::<Vec<_>>(),
+                )
+            })
+        })
+        .collect();
+    let text = SearchText::new("fixture");
+    let mut baseline = Vec::new();
+    let mut matching_samples = Vec::new();
+    for _ in 0..15 {
+        let mut matching = CatalogMatching::new(0);
+        let mut seen = HashSet::new();
+        let mut confirmed = 0;
+        for (source, projects) in &pages {
+            let input = page(projects.clone());
+            let start = Instant::now();
+            let (cards, observed, _, _) = collect_page(
+                input,
+                *source,
+                (CatalogSort::Relevance, &text),
+                &mut seen,
+                &[],
+                1,
+            );
+            baseline.push(start.elapsed());
+            black_box(cards);
+            let start = Instant::now();
+            confirmed = black_box(matching.observe(&observed)).len();
+            matching_samples.push(start.elapsed());
+        }
+        assert_eq!(confirmed, 240);
+    }
+    baseline.sort_unstable();
+    matching_samples.sort_unstable();
+    println!(
+        "480 source records, 240 confirmed pairs, 600 page samples: collect p50={:?}, p95={:?}; matching p50={:?}, p95={:?}",
+        baseline[300], baseline[570], matching_samples[300], matching_samples[570]
+    );
 }
 
 #[test]
@@ -230,7 +400,7 @@ fn relevance_orders_each_page_without_replacing_previously_published_projects() 
         limit: LIMIT,
     };
     let mut seen = HashSet::new();
-    let (first, next, _) = collect_page(
+    let (first, _, next, _) = collect_page(
         Page {
             items: vec![project("Tools", None), project("Sodium Extra", None)],
             total: Some(4),
@@ -245,7 +415,7 @@ fn relevance_orders_each_page_without_replacing_previously_published_projects() 
         1,
     );
     assert!(next == PageState::More);
-    let (second, next, _) = collect_page(
+    let (second, _, next, _) = collect_page(
         page(vec![project("Sodium Extra", None), project("Sodium", None)]),
         Source::Modrinth,
         (CatalogSort::Relevance, &text),
@@ -350,7 +520,7 @@ fn sorts_known_values_then_missing_with_provider_id_ties_and_skips_duplicates() 
         total: Some(5),
         continuation: Continuation::Next { page: next.clone() },
     };
-    let (cards, status, _) = collect_page(
+    let (cards, _, status, _) = collect_page(
         response,
         Source::Modrinth,
         (CatalogSort::Downloads, &SearchText::new("missing")),
@@ -366,7 +536,7 @@ fn sorts_known_values_then_missing_with_provider_id_ties_and_skips_duplicates() 
         ["a", "c", "missing"]
     );
     assert!(status == PageState::More);
-    let (cards, status, _) = collect_page(
+    let (cards, _, status, _) = collect_page(
         page(vec![project("a", Some(5)), project("b", Some(2))]),
         Source::Modrinth,
         (CatalogSort::Downloads, &SearchText::new("b")),
@@ -447,7 +617,10 @@ fn start(catalog: &Catalog, text: &str, tx: &mpsc::UnboundedSender<Update>) -> U
                 sources: vec![Source::Modrinth, Source::Curseforge, Source::Local],
                 filters: Filters::default(),
             },
-            Box::new(move |update| tx.send(update).is_ok()),
+            Box::new(move |event| match event {
+                Event::Page(update) => tx.send(update).is_ok(),
+                Event::Matching { .. } => true,
+            }),
         )
         .unwrap();
     request_id

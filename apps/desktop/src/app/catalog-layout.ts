@@ -1,4 +1,10 @@
-import type { Card } from "../shared/ipc/catalog";
+import type { Card, ProjectId } from "../shared/ipc/catalog";
+
+export interface CatalogCard extends Card {
+  canonicalId?: string;
+  anchorKey?: string;
+  listings?: [Card, Card];
+}
 
 export const catalogViews = ["grid", "list", "table"] as const;
 export type CatalogView = (typeof catalogViews)[number];
@@ -12,8 +18,12 @@ export interface Anchor {
   offset: number;
 }
 
-export function projectKey(card: Card): string {
-  return JSON.stringify([card.id.source, card.id.id]);
+export function sourceProjectKey(id: ProjectId): string {
+  return JSON.stringify([id.source, id.id]);
+}
+
+export function projectKey(card: CatalogCard): string {
+  return card.anchorKey ?? sourceProjectKey(card.id);
 }
 
 export function catalogLayout(view: CatalogView, width: number): Layout {
@@ -48,9 +58,10 @@ export function restoreAnchor(
   layout: Layout,
   anchor: Anchor,
   height: number,
+  aliases?: ReadonlyMap<string, string>,
 ): number {
-  const match =
-    keys[anchor.index] === anchor.key ? anchor.index : keys.indexOf(anchor.key);
+  const key = aliases?.get(anchor.key) ?? anchor.key;
+  const match = keys[anchor.index] === key ? anchor.index : keys.indexOf(key);
   const index = match >= 0 ? match : Math.min(anchor.index, keys.length - 1);
   const last = Math.max(
     0,

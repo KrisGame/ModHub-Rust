@@ -77,7 +77,10 @@ export function CatalogPage({ visible }: { visible: boolean }) {
           filters: searchFilters,
         },
         (update) => {
-          if (pageCalls.current.get(update.source) === update.page)
+          if (
+            "outcome" in update &&
+            pageCalls.current.get(update.source) === update.page
+          )
             pageCalls.current.delete(update.source);
           setState((current) => current && applyUpdate(current, update));
         },
@@ -196,7 +199,7 @@ export function CatalogPage({ visible }: { visible: boolean }) {
           {selected.map((source) => {
             const outcome = state?.statuses[source];
             const page = pageToRequest(outcome);
-            const hasCards = state?.cards.some(
+            const hasCards = state?.listings.some(
               (card) => card.id.source === source,
             );
             return (

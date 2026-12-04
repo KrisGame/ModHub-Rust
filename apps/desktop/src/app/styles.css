@@ -326,6 +326,10 @@ dl {
   text-overflow: ellipsis;
 }
 
+.catalog-table-sources span {
+  display: block;
+}
+
 .catalog-table-header {
   position: sticky;
   top: 0;

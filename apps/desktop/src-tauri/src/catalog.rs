@@ -6,8 +6,9 @@ use std::{
 
 use modhub::{
     error::{AppError, ErrorCode},
+    matching::catalog::{CatalogMatching, LIFETIME, Membership},
     providers::{
-        CategoryId, ContentKind, ContentProvider, Continuation, Page, PageRequest, Project,
+        CategoryId, ContentKind, ContentProvider, Continuation, Loader, Page, PageRequest, Project,
         ProjectId, Source, SourceError, SourceId, curseforge::CurseForgeProvider,
         local::LocalProvider, modrinth::ModrinthProvider, with_cancellation,
     },
@@ -30,7 +31,17 @@ use filters::{CatalogSort, Filters};
 use relevance::SearchText;
 
 type Provider = Result<Arc<dyn ContentProvider>, SourceError>;
-type Deliver = Box<dyn Fn(Update) -> bool + Send + Sync>;
+type Deliver = Box<dyn Fn(Event) -> bool + Send + Sync>;
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub(crate) enum Event {
+    Page(Update),
+    Matching {
+        request_id: Uuid,
+        matches: Vec<Membership>,
+    },
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -57,6 +68,8 @@ enum Outcome {
     Ready {
         projects: Vec<Card>,
         next: PageState,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        matches: Option<Vec<Membership>>,
     },
     Unavailable,
     Error {
@@ -81,6 +94,9 @@ struct Card {
     author: Option<String>,
     kind: Option<ContentKind>,
     icon_url: Option<String>,
+    kinds: Vec<ContentKind>,
+    game_versions: Vec<String>,
+    loaders: Vec<Loader>,
 }
 
 struct Work {
@@ -89,6 +105,13 @@ struct Work {
     cancel: CancellationToken,
     deliver: Deliver,
     pages: HashMap<Source, PageQueue>,
+    matching: Mutex<Option<Matching>>,
+}
+
+struct Matching {
+    engine: CatalogMatching,
+    published: Vec<Membership>,
+    deadline: tokio::time::Instant,
 }
 
 struct PageQueue {
@@ -195,6 +218,24 @@ impl Catalog {
             return Err(invalid());
         }
         let work = Arc::new(Work {
+            matching: Mutex::new(
+                (query.sources.contains(&Source::Modrinth)
+                    && query.sources.contains(&Source::Curseforge)
+                    && self
+                        .providers
+                        .iter()
+                        .all(|(source, provider)| *source == Source::Local || provider.is_ok()))
+                .then(|| Matching {
+                    engine: CatalogMatching::new(
+                        u64::try_from(
+                            time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000,
+                        )
+                        .unwrap_or_default(),
+                    ),
+                    published: Vec::new(),
+                    deadline: tokio::time::Instant::now() + LIFETIME,
+                }),
+            ),
             pages: query
                 .sources
                 .iter()
@@ -327,6 +368,19 @@ pub(crate) struct CategoryOption {
 async fn search(work: Arc<Work>, providers: &[(Source, Provider); 3]) {
     let mut tasks = JoinSet::new();
     let mut sources = HashMap::new();
+    let deadline = work
+        .matching
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|state| state.deadline);
+    if let Some(deadline) = deadline {
+        let expiry = work.clone();
+        tasks.spawn(async move {
+            tokio::time::sleep_until(deadline).await;
+            expiry.expire_matching();
+        });
+    }
     for (source, provider) in providers {
         if let Some(slot) = work.pages.get(source) {
             let receive = slot.receive.lock().unwrap().take().unwrap();
@@ -344,8 +398,9 @@ async fn search(work: Arc<Work>, providers: &[(Source, Provider); 3]) {
         .run_until_cancelled(tasks.join_next_with_id())
         .await
     {
-        if let Err(error) = result {
-            let source = sources[&error.id()];
+        if let Err(error) = result
+            && let Some(&source) = sources.get(&error.id())
+        {
             let page = *work.pages[&source].current.lock().unwrap();
             work.publish(
                 source,
@@ -363,14 +418,70 @@ async fn search(work: Arc<Work>, providers: &[(Source, Provider); 3]) {
 
 impl Work {
     fn publish(&self, source: Source, page: u8, outcome: Outcome) {
-        if !self.cancel.is_cancelled()
-            && !(self.deliver)(Update {
-                request_id: self.query.request_id,
-                source,
-                page,
-                outcome,
-            })
+        self.deliver(Event::Page(Update {
+            request_id: self.query.request_id,
+            source,
+            page,
+            outcome,
+        }));
+    }
+
+    fn ready(
+        &self,
+        source: Source,
+        page: u8,
+        projects: Vec<Card>,
+        next: PageState,
+        observed: &[Project],
+    ) {
+        // Keep matching changes ordered with the page that introduced the source IDs.
+        let mut matching = self.matching.lock().unwrap();
+        if self.cancel.is_cancelled() {
+            return;
+        }
+        let matches = if matching
+            .as_ref()
+            .is_some_and(|state| tokio::time::Instant::now() >= state.deadline)
         {
+            matching
+                .take()
+                .filter(|state| !state.published.is_empty())
+                .map(|_| Vec::new())
+        } else {
+            matching.as_mut().and_then(|state| {
+                let current = state.engine.observe(observed);
+                (state.published != current).then(|| {
+                    state.published = current;
+                    state.published.clone()
+                })
+            })
+        };
+        self.publish(
+            source,
+            page,
+            Outcome::Ready {
+                projects,
+                next,
+                matches,
+            },
+        );
+    }
+
+    fn expire_matching(&self) {
+        let mut matching = self.matching.lock().unwrap();
+        if matching
+            .take()
+            .is_some_and(|state| !state.published.is_empty())
+        {
+            self.deliver(Event::Matching {
+                request_id: self.query.request_id,
+                matches: Vec::new(),
+            });
+        }
+    }
+
+    fn deliver(&self, event: Event) {
+        if !self.cancel.is_cancelled() && !(self.deliver)(event) {
             self.cancel.cancel();
         }
     }
@@ -433,7 +544,7 @@ async fn search_source(
         }
         match result {
             Ok(page) => {
-                let (projects, next, cursor) = collect_page(
+                let (projects, observed, next, cursor) = collect_page(
                     page,
                     source,
                     (work.query.filters.sort(), &work.text),
@@ -442,7 +553,7 @@ async fn search_source(
                     number,
                 );
                 *slot.expected.lock().unwrap() = cursor.as_ref().map(|_| number + 1);
-                work.publish(source, number, Outcome::Ready { projects, next });
+                work.ready(source, number, projects, next, &observed);
                 let Some(cursor) = cursor else {
                     return;
                 };
@@ -474,13 +585,22 @@ fn collect_page(
     seen: &mut HashSet<ProjectId>,
     cursors: &[PageRequest],
     number: u8,
-) -> (Vec<Card>, PageState, Option<PageRequest>) {
+) -> (Vec<Card>, Vec<Project>, PageState, Option<PageRequest>) {
+    let mut in_page = HashSet::new();
+    let mut conflicting = HashSet::new();
     let mut items: Vec<_> = page
         .items
         .into_iter()
         .take(LIMIT.get() as usize)
         .filter(|item| {
-            item.id.0.source() == source && bounded_id(&item.id.0) && seen.insert(item.id.clone())
+            if item.id.0.source() != source || !bounded_id(&item.id.0) {
+                return false;
+            }
+            if in_page.insert(item.id.clone()) {
+                return true;
+            }
+            conflicting.insert(item.id.clone());
+            false
         })
         .collect();
     if matches!(sort, CatalogSort::Relevance) {
@@ -488,7 +608,16 @@ fn collect_page(
     } else {
         items.sort_by_cached_key(|project| sort_key(project, source, sort));
     }
-    let cards = items.into_iter().map(card_from_project).collect();
+    let cards = items
+        .iter()
+        .filter(|item| seen.insert(item.id.clone()))
+        .map(card_from_project)
+        .collect();
+    for item in &mut items {
+        if conflicting.contains(&item.id) {
+            item.provenance.fetched_at_unix_ms = None;
+        }
+    }
     let (next, cursor) = match page.continuation {
         Continuation::Next { page } if number < MAX_PAGES && !cursors.contains(&page) => {
             (PageState::More, Some(page))
@@ -497,10 +626,10 @@ fn collect_page(
         Continuation::End => (PageState::End, None),
         Continuation::Unknown => (PageState::Unknown, None),
     };
-    (cards, next, cursor)
+    (cards, items, next, cursor)
 }
 
-fn card_from_project(item: Project) -> Card {
+fn card_from_project(item: &Project) -> Card {
     let fields = &item.provenance.source_metadata;
     let (author, icon, hosts): (_, _, &[_]) = match item.id.0.source() {
         Source::Modrinth => (
@@ -532,18 +661,82 @@ fn card_from_project(item: Project) -> Card {
             && url.fragment().is_none())
         .then(|| url.into())
     });
+    let kinds: Vec<_> = item
+        .kinds
+        .iter()
+        .flatten()
+        .filter(|kind| !matches!(kind, ContentKind::Other(_)))
+        .cloned()
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let (game_versions, loaders) = listing_facets(item);
     Card {
-        id: item.id,
+        id: item.id.clone(),
         title: item.title.chars().take(160).collect(),
-        summary: item.summary.map(|text| text.chars().take(320).collect()),
+        summary: item
+            .summary
+            .as_ref()
+            .map(|text| text.chars().take(320).collect()),
         author: author.map(|name| name.trim().chars().take(80).collect()),
-        kind: item.kinds.and_then(|kinds| {
-            kinds
-                .into_iter()
-                .find(|kind| !matches!(kind, ContentKind::Other(_)))
-        }),
+        kind: item
+            .kinds
+            .iter()
+            .flatten()
+            .find(|kind| !matches!(kind, ContentKind::Other(_)))
+            .cloned(),
+        kinds,
+        game_versions,
+        loaders,
         icon_url,
     }
+}
+
+fn listing_facets(item: &Project) -> (Vec<String>, Vec<Loader>) {
+    use std::collections::BTreeSet;
+    let mut versions: BTreeSet<_> = item
+        .game_versions
+        .iter()
+        .flatten()
+        .map(|version| version.0.as_str())
+        .collect();
+    let mut loaders = Vec::new();
+    let fields = &item.provenance.source_metadata;
+    let file_indexes = ["latestFilesIndexes", "latestEarlyAccessFilesIndexes"]
+        .into_iter()
+        .filter_map(|field| fields.get(field)?.as_array())
+        .flatten();
+    for (loader, curseforge_id, name) in [
+        (Loader::Fabric, 4, "fabric"),
+        (Loader::Forge, 1, "forge"),
+        (Loader::NeoForge, 6, "neoforge"),
+        (Loader::Quilt, 5, "quilt"),
+    ] {
+        let found = match item.id.0.source() {
+            Source::Modrinth => item.categories.iter().flatten().any(
+                |category| matches!(&category.0, SourceId::Modrinth(key) if key.as_str() == name),
+            ),
+            Source::Curseforge => file_indexes
+                .clone()
+                .any(|entry| entry["modLoader"].as_u64() == Some(curseforge_id)),
+            Source::Local => false,
+        };
+        if found || item.loaders.iter().flatten().any(|value| *value == loader) {
+            loaders.push(loader);
+        }
+    }
+    if item.id.0.source() == Source::Curseforge {
+        versions.extend(file_indexes.filter_map(|entry| entry["gameVersion"].as_str()));
+    }
+    let versions = versions
+        .into_iter()
+        .filter(|version| {
+            !version.is_empty() && version.len() <= 32 && !version.chars().any(char::is_control)
+        })
+        .take(256)
+        .map(str::to_owned)
+        .collect();
+    (versions, loaders)
 }
 
 fn bounded_id(id: &SourceId) -> bool {

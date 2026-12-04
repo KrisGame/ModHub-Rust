@@ -37,24 +37,38 @@ export interface Filters {
   sort?: (typeof sorts)[number];
 }
 export type PageState = "more" | "end" | "limited" | "unknown";
+export type ProjectId = { source: Source; id: string | number };
+export interface Membership {
+  canonicalId: string;
+  projects: [ProjectId, ProjectId];
+}
 export interface Card {
-  id: { source: Source; id: string | number };
+  id: ProjectId;
   title: string;
   summary: string | null;
   author?: string;
   kind?: (typeof kinds)[number];
   iconUrl?: string;
+  kinds?: (typeof kinds)[number][];
+  gameVersions?: string[];
+  loaders?: (typeof loaders)[number][];
 }
 export type Outcome =
   | { status: "loading" | "unavailable" }
-  | { status: "ready"; projects: Card[]; next: PageState }
+  | {
+      status: "ready";
+      projects: Card[];
+      next: PageState;
+      matches?: Membership[];
+    }
   | { status: "error"; error: AppError };
-export interface Update {
+export interface PageUpdate {
   request_id: string;
   source: Source;
   page: number;
   outcome: Outcome;
 }
+export type Update = PageUpdate | { request_id: string; matches: Membership[] };
 
 function isSource(value: unknown): value is Source {
   return value === "modrinth" || value === "curseforge" || value === "local";
@@ -87,14 +101,79 @@ function parseCard(value: unknown, source: Source): Card | undefined {
       author: typeof value.author === "string" ? value.author : undefined,
       kind: kinds.find((kind) => kind === value.kind),
       iconUrl: typeof value.icon_url === "string" ? value.icon_url : undefined,
+      ...(Array.isArray(value.kinds)
+        ? {
+            kinds: kinds.filter((kind) =>
+              (value.kinds as unknown[]).includes(kind),
+            ),
+          }
+        : {}),
+      ...(Array.isArray(value.game_versions)
+        ? {
+            gameVersions: value.game_versions
+              .slice(0, 256)
+              .filter(
+                (version): version is string =>
+                  typeof version === "string" && version.length <= 32,
+              ),
+          }
+        : {}),
+      ...(Array.isArray(value.loaders)
+        ? {
+            loaders: loaders.filter((loader) =>
+              (value.loaders as unknown[]).includes(loader),
+            ),
+          }
+        : {}),
     };
 }
 
+function parseMemberships(value: unknown): Membership[] | undefined {
+  if (!Array.isArray(value) || value.length > 240) return;
+  const seen = new Set<string | number>();
+  const canonical = new Set<string>();
+  const matches: Membership[] = [];
+  for (const match of value) {
+    if (
+      !isRecord(match) ||
+      typeof match.canonical_id !== "string" ||
+      !/^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/.test(
+        match.canonical_id,
+      ) ||
+      canonical.has(match.canonical_id) ||
+      !Array.isArray(match.projects) ||
+      match.projects.length !== 2
+    )
+      return;
+    const primary = parseId(match.projects[0], "modrinth");
+    const secondary = parseId(match.projects[1], "curseforge");
+    if (
+      !primary ||
+      !secondary ||
+      seen.has(primary.id) ||
+      seen.has(secondary.id)
+    )
+      return;
+    canonical.add(match.canonical_id);
+    seen.add(primary.id);
+    seen.add(secondary.id);
+    matches.push({
+      canonicalId: match.canonical_id,
+      projects: [primary, secondary],
+    });
+  }
+  return matches;
+}
+
 export function parseUpdate(value: unknown): Update | undefined {
+  if (!isRecord(value) || typeof value.request_id !== "string") return;
+  if (value.source === undefined && value.status === undefined) {
+    const matches = parseMemberships(value.matches);
+    if (matches?.length === 0) return { request_id: value.request_id, matches };
+    return;
+  }
   if (
-    !isRecord(value) ||
     !isSource(value.source) ||
-    typeof value.request_id !== "string" ||
     typeof value.page !== "number" ||
     !Number.isInteger(value.page) ||
     value.page < 1 ||
@@ -120,8 +199,17 @@ export function parseUpdate(value: unknown): Update | undefined {
     const projects = value.projects.map((project) =>
       parseCard(project, source),
     );
-    if (projects.every((project) => project !== undefined))
-      return { request_id, source, page, outcome: { status, projects, next } };
+    const matches = parseMemberships(value.matches);
+    if (
+      projects.every((project) => project !== undefined) &&
+      (value.matches === undefined || matches)
+    )
+      return {
+        request_id,
+        source,
+        page,
+        outcome: { status, projects, next, ...(matches ? { matches } : {}) },
+      };
   }
 }
 

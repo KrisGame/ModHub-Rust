@@ -4,7 +4,7 @@ use tauri::{State, Webview};
 use uuid::Uuid;
 
 use crate::{
-    catalog::{Catalog, CategoryOption, Query, Update},
+    catalog::{Catalog, CategoryOption, Event, Query},
     error::AppError,
 };
 use modhub::providers::Source;
@@ -55,7 +55,7 @@ pub(crate) fn start_catalog_search<R: tauri::Runtime>(
     request: Request<'_>,
 ) -> Result<(), AppError> {
     let args: Start = parse(request, "start_catalog_search")?;
-    let channel = args.channel.channel_on::<R, Update>(webview);
+    let channel = args.channel.channel_on::<R, Event>(webview);
     state.start(
         args.query,
         Box::new(move |update| channel.send(update).is_ok()),

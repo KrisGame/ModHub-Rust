@@ -6,6 +6,7 @@ use uuid::Uuid;
 use crate::providers::{ContentKind, FileHash, FileId, ProjectId, VersionId};
 
 pub mod candidates;
+pub mod catalog;
 pub mod evaluation;
 pub mod storage;
 
@@ -45,6 +46,16 @@ pub struct CanonicalIdentity {
 #[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(try_from = "(ProjectId, ProjectId)", into = "(ProjectId, ProjectId)")]
 pub struct ProjectPair(ProjectId, ProjectId);
+
+impl ProjectPair {
+    fn projects(&self) -> (&ProjectId, &ProjectId) {
+        (&self.0, &self.1)
+    }
+
+    fn contains(&self, id: &ProjectId) -> bool {
+        &self.0 == id || &self.1 == id
+    }
+}
 
 impl TryFrom<(ProjectId, ProjectId)> for ProjectPair {
     type Error = &'static str;
