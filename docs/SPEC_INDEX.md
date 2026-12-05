@@ -33,7 +33,7 @@
 
 | Заголовок ТЗ | ID | Что искать | Модули | Этапы | Опирается на |
 |---|---|---|---|---|---|
-| [10. Черновик сборки и планирование установки (BUILD, P0)](../MODHUB_SPEC.md?plain=1#L359) | BUILD-01–04 | Черновик, предпросмотр плана и фиксация версий | Build Draft, InstallPlan | E07 | Resolver, compatibility и revision профиля |
+| [10. Черновик сборки и планирование установки (BUILD, P0)](../MODHUB_SPEC.md?plain=1#L359) | BUILD-01–04 | Черновик, предпросмотр плана и фиксация версий | Build Draft, InstallPlan | E06–E07 | Resolver, compatibility и revision профиля |
 | [11. Менеджер загрузок и транзакционные установки (DL, INST, P0)](../MODHUB_SPEC.md?plain=1#L365) | DL-01–04, INST-01–05 | Очередь, проверка целостности, журнал и восстановление | Downloads, Installer | E07 | План установки, профиль, storage |
 | [12. Профили, локальный контент и резервные копии (PROF, LOCAL, BACKUP)](../MODHUB_SPEC.md?plain=1#L394) | PROF-01–05, LOCAL-01, BACKUP-01–02 | Жизненный цикл профиля, ручные файлы, миры и копии | Profiles, Local Content, Backups | E07–E08, E12 | Типизированные пути и транзакции |
 | [13. Сборки, форматы и обновления (PACK, P0)](../MODHUB_SPEC.md?plain=1#L418) | PACK-01–07 | Импорт/экспорт MRPACK, CF ZIP и ModHub, обновления | Modpacks, lockfiles | E08 | Профили, загрузки и backups |

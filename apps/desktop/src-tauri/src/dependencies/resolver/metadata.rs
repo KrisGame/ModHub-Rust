@@ -4,8 +4,8 @@ use tokio::time::{Instant, timeout_at};
 
 use super::{Limit, Problem, ResolveLimits, Stats};
 use crate::providers::{
-    ContentProvider, Continuation, PageRequest, Pagination, ProjectId, Source, SourceError,
-    Version, VersionDetails, VersionId, VersionReadScope,
+    ContentProvider, Continuation, File, FileId, PageRequest, Pagination, ProjectId, Source,
+    SourceError, Version, VersionDetails, VersionId, VersionReadScope,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -15,6 +15,7 @@ const MAX_VERSION_ENTRIES: usize = 32_768;
 const MAX_FILES_PER_VERSION: usize = 128;
 pub(super) const MAX_OBSERVATIONS_PER_NODE: usize = 128;
 const MAX_DETAIL_ENTRIES: usize = 32_768;
+const MAX_PROVENANCE_TEXT_BYTES: usize = 2_048;
 
 pub(super) struct Metadata<'a> {
     pub providers: &'a BTreeMap<Source, &'a dyn ContentProvider>,
@@ -27,6 +28,7 @@ pub(super) struct Metadata<'a> {
     version_entries: usize,
     scope: VersionReadScope,
     detail_entries: usize,
+    retain_file_provenance: bool,
 }
 
 impl<'a> Metadata<'a> {
@@ -34,6 +36,7 @@ impl<'a> Metadata<'a> {
         providers: &'a BTreeMap<Source, &'a dyn ContentProvider>,
         limits: ResolveLimits,
         cancel: CancellationToken,
+        retain_file_provenance: bool,
     ) -> Self {
         Self {
             providers,
@@ -46,6 +49,7 @@ impl<'a> Metadata<'a> {
             version_entries: 0,
             scope: VersionReadScope::default(),
             detail_entries: 0,
+            retain_file_provenance,
         }
     }
 
@@ -150,11 +154,17 @@ impl<'a> Metadata<'a> {
     }
 
     pub fn cached_version(&self, version: &VersionId) -> Option<&Version> {
-        self.details
-            .get(version)?
-            .as_ref()
-            .ok()
-            .map(|details| &details.version)
+        Some(&self.cached_details(version)?.version)
+    }
+
+    pub fn cached_file(&self, id: &FileId) -> Option<&File> {
+        let files = &self.cached_details(&id.version)?.files;
+        let position = files.binary_search_by(|file| file.id.cmp(id)).ok()?;
+        files.get(position)
+    }
+
+    fn cached_details(&self, version: &VersionId) -> Option<&VersionDetails> {
+        self.details.get(version)?.as_ref().ok().map(Arc::as_ref)
     }
 
     fn validate_details(
@@ -186,7 +196,20 @@ impl<'a> Metadata<'a> {
         self.detail_entries += details.files.len() + details.dependencies.len();
         details.version.provenance = Default::default();
         for file in &mut details.files {
-            file.provenance = Default::default();
+            if self.retain_file_provenance {
+                // Preserve normalized origin data without retaining arbitrary
+                // provider metadata for every candidate in the operation.
+                let origin = &mut file.provenance;
+                origin.source_metadata.clear();
+                origin
+                    .api_version
+                    .take_if(|value| value.len() > MAX_PROVENANCE_TEXT_BYTES);
+                origin
+                    .official_url
+                    .take_if(|value| value.len() > MAX_PROVENANCE_TEXT_BYTES);
+            } else {
+                file.provenance = Default::default();
+            }
         }
         Ok(())
     }

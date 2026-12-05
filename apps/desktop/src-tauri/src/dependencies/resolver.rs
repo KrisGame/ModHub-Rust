@@ -3,6 +3,7 @@
 
 mod compatibility;
 mod metadata;
+pub mod preview;
 #[cfg(test)]
 mod tests;
 
@@ -147,7 +148,8 @@ impl<'a> Resolver<'a> {
         request: ResolveRequest<'_>,
         cancel: CancellationToken,
     ) -> Result<Resolution, SourceError> {
-        self.run(request, None, cancel).await
+        self.run(request, None, cancel, false, |result, _, _| result)
+            .await
     }
 
     pub async fn resolve_compatible(
@@ -156,15 +158,18 @@ impl<'a> Resolver<'a> {
         inputs: &Inputs<'_>,
         cancel: CancellationToken,
     ) -> Result<Resolution, SourceError> {
-        self.run(request, Some(inputs), cancel).await
+        self.run(request, Some(inputs), cancel, false, |result, _, _| result)
+            .await
     }
 
-    async fn run(
+    async fn run<T>(
         &self,
         request: ResolveRequest<'_>,
         inputs: Option<&Inputs<'_>>,
         cancel: CancellationToken,
-    ) -> Result<Resolution, SourceError> {
+        retain_file_provenance: bool,
+        project: impl FnOnce(Resolution, &Metadata<'_>, Option<&Environment>) -> T,
+    ) -> Result<T, SourceError> {
         if request.roots.is_empty() {
             return Err(SourceError::InvalidRequest);
         }
@@ -201,7 +206,12 @@ impl<'a> Resolver<'a> {
                 .acquire()
                 .await
                 .expect("resolver owns semaphore");
-            let mut metadata = Metadata::new(&self.providers, self.limits, cancel.child_token());
+            let mut metadata = Metadata::new(
+                &self.providers,
+                self.limits,
+                cancel.child_token(),
+                retain_file_provenance,
+            );
             let mut preferences = BTreeMap::new();
             let mut tried = BTreeMap::new();
             let graph = loop {
@@ -255,17 +265,19 @@ impl<'a> Resolver<'a> {
                 }
                 report
             });
-            if cancel.is_cancelled() {
-                return Err(SourceError::Cancelled);
-            }
-            Ok(Resolution {
+            let resolution = Resolution {
                 revision: request.revision,
                 game_version: request.game_version,
                 loader: request.loader,
                 graph,
-                stats: metadata.stats,
+                stats: std::mem::take(&mut metadata.stats),
                 compatibility,
-            })
+            };
+            let result = project(resolution, &metadata, environment.as_ref());
+            if cancel.is_cancelled() {
+                return Err(SourceError::Cancelled);
+            }
+            Ok(result)
         })
         .await
     }

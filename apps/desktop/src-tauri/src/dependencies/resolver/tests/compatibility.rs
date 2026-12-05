@@ -10,7 +10,7 @@ fn runtime(expression: &str) -> Constraint {
     }
 }
 
-fn inputs(fixture: &Fixture) -> Inputs<'static> {
+pub(super) fn inputs(fixture: &Fixture) -> Inputs<'static> {
     Inputs {
         loader_version: Some("0.16.4".into()),
         java_version: Some("21.0.2+13".into()),

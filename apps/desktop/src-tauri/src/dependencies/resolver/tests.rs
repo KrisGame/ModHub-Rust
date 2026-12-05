@@ -11,6 +11,7 @@ use super::*;
 use crate::{matching::catalog::CatalogMatching, providers::*};
 
 mod compatibility;
+mod preview;
 
 fn key(value: &str) -> ExternalKey {
     value.to_owned().try_into().unwrap()
