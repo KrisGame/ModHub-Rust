@@ -71,7 +71,24 @@ async fn verify(
             limit: 5.try_into().unwrap(),
         }
     };
-    let versions = provider.versions(id, page, cancel.child_token()).await?;
+    if provider.source() == Source::Curseforge {
+        assert!(
+            provider
+                .project_description(id.clone(), cancel.child_token())
+                .await?
+                .is_some_and(|text| !text.trim().is_empty())
+        );
+    } else {
+        assert!(
+            !provider
+                .project_members(id.clone(), cancel.child_token())
+                .await?
+                .is_empty()
+        );
+    }
+    let versions = provider
+        .versions(id.clone(), page, cancel.child_token())
+        .await?;
     let version = versions.items.first().ok_or(SourceError::InvalidResponse)?;
     let files = provider
         .files(version.id.clone(), cancel.child_token())
@@ -82,6 +99,10 @@ async fn verify(
         .await?;
     assert!(dependencies.iter().all(|edge| edge.origin == version.id));
     if provider.source() == Source::Curseforge {
+        provider
+            .file_changelog(id, version.id.clone(), cancel.child_token())
+            .await?;
+        println!("VERIFIED CurseForge description and file changelog endpoints");
         assert!(!provider.categories(cancel.child_token()).await?.is_empty());
         let hashes = files
             .iter()

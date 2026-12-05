@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { beforeEach, expect, it, vi } from "vitest";
-import { openProject } from "./project";
+import { openProject, readProject } from "./project";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 const mockInvoke = vi.mocked(invoke);
@@ -83,4 +83,36 @@ it("loads another source without waiting for the previous provider and ignores i
   expect(mockInvoke).toHaveBeenCalledWith("close_project_view", {
     view: "first",
   });
+});
+
+it("keeps a changelog error separate from successful file and relationship reads", async () => {
+  const version = { source: "curseforge", id: 21 } as const;
+  mockInvoke
+    .mockResolvedValueOnce({ action: "files", files: [] })
+    .mockRejectedValueOnce({
+      code: "PROVIDER_UNAVAILABLE",
+      message_key: "error.provider_unavailable",
+      retryable: true,
+      correlation_id: "ipc-42",
+    })
+    .mockResolvedValueOnce({ action: "dependencies", entries: [] })
+    .mockResolvedValueOnce({ action: "changelog", text: "<p>Fix</p>" });
+
+  expect(await readProject("files", "view", { version })).toMatchObject({
+    ok: true,
+  });
+  expect(await readProject("changelog", "view", { version })).toMatchObject({
+    ok: false,
+  });
+  expect(await readProject("dependencies", "view", { version })).toMatchObject({
+    ok: true,
+  });
+  expect(await readProject("changelog", "view", { version })).toMatchObject({
+    ok: true,
+  });
+  expect(mockInvoke.mock.calls.map(([, input]) => input)).toEqual(
+    ["files", "changelog", "dependencies", "changelog"].map((action) => ({
+      request: { action, view: "view", version },
+    })),
+  );
 });

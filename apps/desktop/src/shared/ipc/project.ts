@@ -31,24 +31,54 @@ export interface ProjectImage {
   caption: string | null;
 }
 
+export interface ProjectMember {
+  name: string;
+  role: string | null;
+  url: string | null;
+}
+
+export interface DeclaredDependency {
+  kind:
+    "required" | "optional" | "incompatible" | "embedded" | { other: string };
+  target_project: ProjectId | null;
+  target_version: VersionId | null;
+  filename: string | null;
+}
+
 interface Requests {
+  supplement: Record<string, never>;
+  changelog: { version: VersionId };
+  dependencies: { version: VersionId };
   overview: Record<string, never>;
   versions: { offset: number };
   files: { version: VersionId };
 }
 
 interface Responses {
+  supplement: { description: string | null; members: ProjectMember[] };
+  changelog: { text: string | null };
+  dependencies: { entries: DeclaredDependency[] };
   overview: {
     project: Pick<Card, "id" | "title" | "summary" | "kind" | "author"> & {
       icon_url: string | null;
     };
     description: string | null;
     license: string | null;
-    links: { kind: "website" | "source" | "issues" | "wiki"; url: string }[];
+    members: ProjectMember[];
+    categories: string[] | null;
+    game_versions: string[] | null;
+    loaders: Loader[] | null;
+    downloads: number | null;
+    client_side: string | null;
+    server_side: string | null;
+    links: {
+      kind: "website" | "source" | "issues" | "wiki" | "license" | "discord";
+      url: string;
+    }[];
     gallery: ProjectImage[];
   };
   versions: { versions: ProjectVersion[]; next: number | null };
-  files: { files: ProjectFile[]; changelog: string | null };
+  files: { files: ProjectFile[] };
 }
 
 export async function readProject<K extends keyof Requests>(

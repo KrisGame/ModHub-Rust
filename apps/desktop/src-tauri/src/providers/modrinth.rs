@@ -171,7 +171,52 @@ fn facets(request: &SearchRequest) -> Result<String, SourceError> {
     serde_json::to_string(&groups).map_err(|_| SourceError::InvalidRequest)
 }
 
+#[derive(serde::Deserialize)]
+struct TeamMember {
+    user: TeamUser,
+    role: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct TeamUser {
+    username: String,
+}
+
 impl ContentProvider for ModrinthProvider {
+    fn file_changelog(
+        &self,
+        id: ProjectId,
+        version: VersionId,
+        cancel: CancellationToken,
+    ) -> ProviderFuture<'_, Option<String>> {
+        Box::pin(async move {
+            let version = self.version(&version, &cancel).await?;
+            version.changelog(api_id(&id.0)?)
+        })
+    }
+
+    fn project_members(
+        &self,
+        id: ProjectId,
+        cancel: CancellationToken,
+    ) -> ProviderFuture<'_, Vec<ProjectMember>> {
+        Box::pin(async move {
+            let id = api_id(&id.0)?;
+            let members: Vec<TeamMember> = self
+                .http
+                .get(&["project", id, "members"], &[], &cancel)
+                .await?;
+            Ok(members
+                .into_iter()
+                .map(|member| ProjectMember {
+                    name: member.user.username,
+                    role: member.role,
+                    url: None,
+                })
+                .collect())
+        })
+    }
+
     fn source(&self) -> Source {
         Source::Modrinth
     }

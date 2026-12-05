@@ -275,6 +275,28 @@ pub async fn with_cancellation<T>(
 /// Adapters validate source namespaces and declared capabilities before I/O.
 /// Treat cancellation as a distinct result; do not return a partial success.
 pub trait ContentProvider: Send + Sync {
+    fn project_description(
+        &self,
+        _id: ProjectId,
+        _cancel: CancellationToken,
+    ) -> ProviderFuture<'_, Option<String>> {
+        Box::pin(async { Err(SourceError::Unsupported(Operation::Project)) })
+    }
+    fn project_members(
+        &self,
+        _id: ProjectId,
+        _cancel: CancellationToken,
+    ) -> ProviderFuture<'_, Vec<ProjectMember>> {
+        Box::pin(async { Err(SourceError::Unsupported(Operation::Project)) })
+    }
+    fn file_changelog(
+        &self,
+        _id: ProjectId,
+        _version: VersionId,
+        _cancel: CancellationToken,
+    ) -> ProviderFuture<'_, Option<String>> {
+        Box::pin(async { Err(SourceError::Unsupported(Operation::Files)) })
+    }
     fn source(&self) -> Source;
     fn capabilities(&self) -> &Capabilities;
     fn search(
@@ -308,6 +330,13 @@ pub trait ContentProvider: Send + Sync {
         cancel: CancellationToken,
     ) -> ProviderFuture<'_, Page<Project>>;
     fn download_metadata(&self, id: FileId, cancel: CancellationToken) -> ProviderFuture<'_, File>;
+}
+
+#[derive(Deserialize, serde::Serialize)]
+pub struct ProjectMember {
+    pub name: String,
+    pub role: Option<String>,
+    pub url: Option<String>,
 }
 
 #[cfg(test)]

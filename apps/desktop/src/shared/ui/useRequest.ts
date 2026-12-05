@@ -3,23 +3,32 @@ import { createAppError } from "../ipc/app-error";
 import type { IpcResult } from "../ipc/app-error";
 
 export function useRequest<T>(
-  request: (signal: AbortSignal) => Promise<IpcResult<T>>,
-  { keepResultOnRetry = false } = {},
+  request: (signal: AbortSignal) => Promise<IpcResult<T> | null>,
+  { keepResultOnRetry = false, resetOnRequestChange = false } = {},
 ) {
   const [attempt, setAttempt] = useState(0);
-  const [result, setResult] = useState<IpcResult<T> | null>(null);
+  const [completed, setCompleted] = useState<{
+    request: typeof request;
+    result: IpcResult<T>;
+  }>();
+  const result =
+    completed && (!resetOnRequestChange || completed.request === request)
+      ? completed.result
+      : null;
 
   useEffect(() => {
     const requestScope = new AbortController();
 
     async function run() {
-      let next: IpcResult<T>;
+      let next: IpcResult<T> | null;
       try {
         next = await request(requestScope.signal);
       } catch {
         next = { ok: false, error: createAppError("UI_FAILURE") };
       }
-      if (!requestScope.signal.aborted) setResult(next);
+      if (next !== null && !requestScope.signal.aborted) {
+        setCompleted({ request, result: next });
+      }
     }
 
     void run();
@@ -28,7 +37,7 @@ export function useRequest<T>(
 
   function retry() {
     if (result === null || result.ok || !result.error.retryable) return;
-    if (!keepResultOnRetry) setResult(null);
+    if (!keepResultOnRetry) setCompleted(undefined);
     setAttempt((previous) => previous + 1);
   }
 

@@ -1,20 +1,26 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { useTranslate } from "../shared/i18n/LocaleProvider";
 import type { Card, Source } from "../shared/ipc/catalog";
-import type { ProjectImage } from "../shared/ipc/project";
+import type {
+  ProjectImage,
+  ProjectMember,
+  ProjectVersion,
+} from "../shared/ipc/project";
 import { ErrorState, LoadingState } from "../shared/ui/RequestStatus";
 import { kindLabels, sourceName } from "./CatalogFilters";
 import { sourceIdKey } from "../shared/ipc/catalog";
 import type { CatalogCard } from "./catalog-layout";
 import { ProjectDescription, ProjectLink } from "./ProjectDescription";
 import { ProjectVersions } from "./ProjectVersions";
-import { useProjectSource } from "./project-view";
+import { useProjectSource, useProjectSupplement } from "./project-view";
 
 const linkLabels = {
   website: "projectWebsite",
   source: "projectCode",
   issues: "projectIssues",
   wiki: "projectWiki",
+  license: "projectLicense",
+  discord: "projectDiscord",
 } as const;
 
 export default function ProjectPage({
@@ -25,10 +31,13 @@ export default function ProjectPage({
   onBack: () => void;
 }) {
   const t = useTranslate();
-  const [selected, setSelected] = useState<Source>(card.id.source);
+  const [selection, setSelection] = useState({
+    source: card.id.source,
+    activation: 0,
+  });
   const listings = card.listings ?? [card];
   const active =
-    listings.find((listing) => listing.id.source === selected) ?? card;
+    listings.find((listing) => listing.id.source === selection.source) ?? card;
   const ref = useRef<HTMLHeadingElement>(null);
   useLayoutEffect(() => {
     ref.current?.focus({ preventScroll: true });
@@ -52,24 +61,51 @@ export default function ProjectPage({
             type="button"
             key={sourceIdKey(listing.id)}
             aria-pressed={active.id.source === listing.id.source}
-            onClick={() => setSelected(listing.id.source)}
+            onClick={() =>
+              setSelection((previous) =>
+                previous.source === listing.id.source
+                  ? previous
+                  : {
+                      source: listing.id.source,
+                      activation: previous.activation + 1,
+                    },
+              )
+            }
           >
             {sourceName(listing.id.source, t)}
           </button>
         ))}
       </div>
-      <SourceProject key={sourceIdKey(active.id)} listing={active} />
+      {listings.map((listing) => (
+        <div key={sourceIdKey(listing.id)} hidden={listing !== active}>
+          <SourceProject
+            listing={listing}
+            activation={listing === active ? selection.activation : null}
+          />
+        </div>
+      ))}
     </section>
   );
 }
 
-export function SourceProject({ listing }: { listing: Card }) {
+export function SourceProject({
+  listing,
+  activation = 0,
+}: {
+  listing: Card;
+  activation?: number | null;
+}) {
   const t = useTranslate();
   const [tab, setTab] = useState<"overview" | "versions" | "gallery">(
     "overview",
   );
   const [visitedVersions, setVisitedVersions] = useState(false);
-  const { result, retry } = useProjectSource(listing.id);
+  const [filters, setFilters] = useState({ game: "", loader: "", channel: "" });
+  const [version, setVersion] = useState<ProjectVersion>();
+  const [file, setFile] = useState<string>();
+  const lastOffset = useRef(0);
+  const [image, selectImage] = useState<string>();
+  const { result, retry } = useProjectSource(listing.id, activation);
   const detail = result?.ok ? result.data : undefined;
   const project = detail?.project ?? listing;
   const icon = detail?.project.icon_url ?? listing.iconUrl;
@@ -120,30 +156,132 @@ export function SourceProject({ listing }: { listing: Card }) {
             </button>
           </div>
           <div hidden={tab !== "overview"}>
-            <ProjectDescription text={result.data.description} />
-            {result.data.license && (
-              <p>
-                {t("projectLicense")} · {result.data.license}
-              </p>
-            )}
-            <div className="project-actions">
-              {result.data.links.map((link) => (
-                <ProjectLink key={link.kind} url={link.url}>
-                  {t(linkLabels[link.kind])}
-                </ProjectLink>
-              ))}
-            </div>
+            {
+              <ProjectOverview
+                key={result.data.view}
+                detail={result.data}
+                source={listing.id.source}
+              />
+            }
           </div>
           {visitedVersions && (
             <div hidden={tab !== "versions"}>
-              <ProjectVersions view={result.data.view} />
+              <ProjectVersions
+                key={result.data.view}
+                view={result.data.view}
+                lastOffset={lastOffset}
+                filters={filters}
+                setFilters={setFilters}
+                selected={version}
+                selectVersion={(value) => {
+                  setVersion(value);
+                  setFile(undefined);
+                }}
+                selectedFile={file}
+                selectFile={setFile}
+              />
             </div>
           )}
-          {tab === "gallery" && <Gallery images={result.data.gallery} />}
+          <div hidden={tab !== "gallery"}>
+            <Gallery
+              images={result.data.gallery}
+              selection={image}
+              selectImage={selectImage}
+            />
+          </div>
         </>
       ) : (
         <ErrorState error={result.error} onRetry={retry} />
       )}
+    </>
+  );
+}
+
+function ProjectOverview({
+  detail,
+  source,
+}: {
+  detail: Extract<
+    NonNullable<ReturnType<typeof useProjectSource>["result"]>,
+    { ok: true }
+  >["data"];
+  source: Source;
+}) {
+  const t = useTranslate();
+  const { result, retry } = useProjectSupplement(detail.view);
+  const html = source === "curseforge";
+  const members: ProjectMember[] =
+    result?.ok && !html ? result.data.members : detail.members;
+  const description =
+    html && result?.ok ? result.data.description : detail.description;
+  const fields = [
+    [
+      t("projectLicense"),
+      detail.license ??
+        (html ? t("projectApiUnavailable") : t("projectMissing")),
+    ],
+    [t("catalogCategories"), detail.categories?.join(", ")],
+    [t("catalogGameVersion"), detail.game_versions?.join(", ")],
+    [
+      t("catalogLoader"),
+      detail.loaders
+        ?.map((loader) => (typeof loader === "string" ? loader : loader.other))
+        .join(", "),
+    ],
+    [
+      t("projectDownloads"),
+      detail.downloads?.toLocaleString(document.documentElement.lang),
+    ],
+    [t("projectClient"), detail.client_side],
+    [t("projectServer"), detail.server_side],
+  ];
+  return (
+    <>
+      <h3>{t("projectOverview")}</h3>
+      {detail.project.summary && <p>{detail.project.summary}</p>}
+      {html && result === null ? (
+        <LoadingState label={t("projectLoading")} />
+      ) : html && result && !result.ok ? (
+        <ErrorState error={result.error} onRetry={retry} />
+      ) : (
+        <ProjectDescription text={description} html={html} />
+      )}
+      <h3>{t("projectMembers")}</h3>
+      {!html && result === null && <LoadingState label={t("projectLoading")} />}
+      {!html && result && !result.ok && (
+        <ErrorState error={result.error} onRetry={retry} />
+      )}
+      {members?.length ? (
+        <ul>
+          {members.map((member, index) => (
+            <li key={index}>
+              {member.url ? (
+                <ProjectLink url={member.url}>{member.name}</ProjectLink>
+              ) : (
+                member.name
+              )}
+              {member.role && <> � {member.role}</>}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        (html || result?.ok) && <p>{t("projectMissing")}</p>
+      )}
+      <dl className="project-file-info">
+        {fields.map(([label, value]) => (
+          <div key={label}>
+            <dt>{label}</dt>
+            <dd>{value || t("projectMissing")}</dd>
+          </div>
+        ))}
+      </dl>
+      <div className="project-actions">
+        {detail.links.map((link) => (
+          <ProjectLink key={link.kind} url={link.url}>
+            {t(linkLabels[link.kind])}
+          </ProjectLink>
+        ))}
+      </div>
     </>
   );
 }
@@ -175,9 +313,17 @@ function ProjectImagePreview({
   );
 }
 
-function Gallery({ images }: { images: ProjectImage[] }) {
+export function Gallery({
+  images,
+  selection,
+  selectImage,
+}: {
+  images: ProjectImage[];
+  selection: string | undefined;
+  selectImage: (url: string | undefined) => void;
+}) {
   const t = useTranslate();
-  const [selected, setSelected] = useState<ProjectImage>();
+  const selected = images.find((image) => image.url === selection);
   if (!images.length) return <p>{t("projectNoGallery")}</p>;
   return (
     <>
@@ -189,7 +335,7 @@ function Gallery({ images }: { images: ProjectImage[] }) {
             caption={selected.caption ?? ""}
           />
           {selected.caption && <figcaption>{selected.caption}</figcaption>}
-          <button type="button" onClick={() => setSelected(undefined)}>
+          <button type="button" onClick={() => selectImage(undefined)}>
             {t("projectCloseImage")}
           </button>
         </figure>
@@ -201,7 +347,7 @@ function Gallery({ images }: { images: ProjectImage[] }) {
             key={image.url}
             aria-label={image.caption ?? `${t("projectImage")} ${index + 1}`}
             aria-pressed={selected === image}
-            onClick={() => setSelected(image)}
+            onClick={() => selectImage(image.url)}
           >
             <ProjectImagePreview url={image.url} />
           </button>

@@ -269,6 +269,17 @@ impl ProjectDto {
                 "latestEarlyAccessFilesIndexes",
             ],
         );
+        if let Some(categories) = &self.categories {
+            metadata.insert(
+                "category_names".into(),
+                serde_json::json!(
+                    categories
+                        .iter()
+                        .map(|category| &category.name)
+                        .collect::<Vec<_>>()
+                ),
+            );
+        }
         for (name, value) in [
             ("gameId", serde_json::json!(self.game_id)),
             ("classId", serde_json::json!(self.class_id)),

@@ -219,6 +219,31 @@ fn offset(
 }
 
 impl ContentProvider for CurseForgeProvider {
+    fn project_description(
+        &self,
+        id: ProjectId,
+        cancel: CancellationToken,
+    ) -> ProviderFuture<'_, Option<String>> {
+        Box::pin(async move {
+            let id = numeric(&id.0)?.to_string();
+            self.get(&["mods", &id, "description"], &[], &cancel).await
+        })
+    }
+
+    fn file_changelog(
+        &self,
+        id: ProjectId,
+        version: VersionId,
+        cancel: CancellationToken,
+    ) -> ProviderFuture<'_, Option<String>> {
+        Box::pin(async move {
+            let id = numeric(&id.0)?.to_string();
+            let version = numeric(&version.0)?.to_string();
+            self.get(&["mods", &id, "files", &version, "changelog"], &[], &cancel)
+                .await
+        })
+    }
+
     fn source(&self) -> Source {
         Source::Curseforge
     }

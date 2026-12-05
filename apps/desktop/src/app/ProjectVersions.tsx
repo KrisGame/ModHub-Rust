@@ -1,12 +1,12 @@
-import { useState } from "react";
 import { useTranslate } from "../shared/i18n/LocaleProvider";
 import { loaders, sourceIdKey } from "../shared/ipc/catalog";
-import type { ProjectVersion } from "../shared/ipc/project";
+import type { DeclaredDependency, ProjectVersion } from "../shared/ipc/project";
 import { ErrorState, LoadingState } from "../shared/ui/RequestStatus";
 import { ProjectDescription, ProjectLink } from "./ProjectDescription";
 import {
   useProjectFiles,
   useProjectVersions,
+  useVersionSupplement,
   visibleVersions,
 } from "./project-view";
 
@@ -24,7 +24,29 @@ const policyLabels = {
   unknown: "projectUnknownAccess",
 } as const;
 
-export function ProjectVersions({ view }: { view: string }) {
+export function ProjectVersions({
+  view,
+  lastOffset,
+  filters,
+  setFilters,
+  selected,
+  selectVersion,
+  selectedFile,
+  selectFile,
+}: {
+  view: string;
+  lastOffset: { current: number };
+  filters: { game: string; loader: string; channel: string };
+  setFilters: (value: {
+    game: string;
+    loader: string;
+    channel: string;
+  }) => void;
+  selected: ProjectVersion | undefined;
+  selectVersion: (version: ProjectVersion) => void;
+  selectedFile: string | undefined;
+  selectFile: (value: string) => void;
+}) {
   const t = useTranslate();
   const {
     result,
@@ -33,15 +55,17 @@ export function ProjectVersions({ view }: { view: string }) {
     moreError,
     loadingMore,
     loadMore,
-  } = useProjectVersions(view);
-  const [game, setGame] = useState("");
-  const [loader, setLoader] = useState("");
-  const [channel, setChannel] = useState("");
-  const [selected, setSelected] = useState<ProjectVersion>();
+  } = useProjectVersions(view, lastOffset);
+  const { game, loader, channel } = filters;
   if (result === null) return <LoadingState label={t("projectLoading")} />;
   if (!result.ok) return <ErrorState error={result.error} onRetry={retry} />;
   const data = accumulated ?? result.data;
-  const versions = visibleVersions(data.versions, { game, loader, channel });
+  const versions = visibleVersions(data.versions, filters);
+  const current =
+    selected &&
+    data.versions.find(
+      (entry) => sourceIdKey(entry.id) === sourceIdKey(selected.id),
+    );
 
   return (
     <>
@@ -51,14 +75,18 @@ export function ProjectVersions({ view }: { view: string }) {
           <input
             value={game}
             maxLength={32}
-            onChange={(event) => setGame(event.target.value)}
+            onChange={(event) =>
+              setFilters({ ...filters, game: event.target.value })
+            }
           />
         </label>
         <label>
           {t("catalogLoader")}
           <select
             value={loader}
-            onChange={(event) => setLoader(event.target.value)}
+            onChange={(event) =>
+              setFilters({ ...filters, loader: event.target.value })
+            }
           >
             <option value="">{t("catalogAny")}</option>
             {loaders.map((item) => (
@@ -72,7 +100,9 @@ export function ProjectVersions({ view }: { view: string }) {
           {t("catalogReleaseChannel")}
           <select
             value={channel}
-            onChange={(event) => setChannel(event.target.value)}
+            onChange={(event) =>
+              setFilters({ ...filters, channel: event.target.value })
+            }
           >
             <option value="">{t("catalogAny")}</option>
             {releaseChannels.map((item) => (
@@ -94,15 +124,15 @@ export function ProjectVersions({ view }: { view: string }) {
           {t("projectChooseVersion")}
           <select
             value={
-              selected && versions.includes(selected)
-                ? sourceIdKey(selected.id)
+              current && versions.includes(current)
+                ? sourceIdKey(current.id)
                 : ""
             }
             onChange={(event) => {
               const next = versions.find(
                 (version) => sourceIdKey(version.id) === event.target.value,
               );
-              if (next) setSelected(next);
+              if (next) selectVersion(next);
             }}
           >
             <option value="" disabled>
@@ -133,11 +163,13 @@ export function ProjectVersions({ view }: { view: string }) {
       {moreError && (
         <ErrorState error={moreError} onRetry={() => void loadMore()} />
       )}
-      {selected && (
+      {current && (
         <VersionFiles
-          key={sourceIdKey(selected.id)}
+          key={sourceIdKey(current.id)}
           view={view}
-          version={selected}
+          version={current}
+          selected={selectedFile}
+          setSelected={selectFile}
         />
       )}
     </>
@@ -147,13 +179,16 @@ export function ProjectVersions({ view }: { view: string }) {
 function VersionFiles({
   view,
   version,
+  selected,
+  setSelected,
 }: {
   view: string;
   version: ProjectVersion;
+  selected: string | undefined;
+  setSelected: (id: string) => void;
 }) {
   const t = useTranslate();
   const { result, retry } = useProjectFiles(view, version.id);
-  const [selected, setSelected] = useState<string>();
   const date =
     version.published_at_unix_ms === null
       ? undefined
@@ -169,6 +204,16 @@ function VersionFiles({
           {date.toLocaleDateString(document.documentElement.lang)}
         </time>
       )}
+      <p>
+        {t("catalogReleaseChannel")} �{" "}
+        {version.channel === "release"
+          ? t("catalogRelease")
+          : version.channel === "beta"
+            ? t("catalogBeta")
+            : version.channel === "alpha"
+              ? t("catalogAlpha")
+              : (version.channel?.other ?? t("projectMissing"))}
+      </p>
       <p>
         {version.game_versions?.join(", ")}{" "}
         {version.loaders
@@ -254,12 +299,88 @@ function VersionFiles({
           )}
         </dl>
       )}
-      {result?.ok && result.data.changelog && (
-        <section>
-          <h4>{t("projectChangelog")}</h4>
-          <ProjectDescription text={result.data.changelog} />
-        </section>
+      <VersionSupplement action="changelog" view={view} version={version} />
+      <VersionSupplement action="dependencies" view={view} version={version} />
+    </section>
+  );
+}
+
+function VersionSupplement({
+  action,
+  view,
+  version,
+}: {
+  action: "changelog" | "dependencies";
+  view: string;
+  version: ProjectVersion;
+}) {
+  const t = useTranslate();
+  const { result, retry } = useVersionSupplement(action, view, version.id);
+  return (
+    <section>
+      <h4>
+        {t(action === "changelog" ? "projectChangelog" : "projectDependencies")}
+      </h4>
+      {result === null ? (
+        <LoadingState label={t("projectLoading")} />
+      ) : !result.ok ? (
+        <ErrorState error={result.error} onRetry={retry} />
+      ) : "text" in result.data ? (
+        result.data.text ? (
+          <ProjectDescription
+            text={result.data.text}
+            html={version.id.source === "curseforge"}
+          />
+        ) : (
+          <p>{t("projectMissing")}</p>
+        )
+      ) : (
+        <DeclaredDependencies entries={result.data.entries} />
       )}
     </section>
+  );
+}
+
+const dependencyLabels = {
+  required: "projectRequired",
+  optional: "projectOptional",
+  incompatible: "projectIncompatible",
+  embedded: "projectEmbedded",
+} as const;
+
+function DeclaredDependencies({ entries }: { entries: DeclaredDependency[] }) {
+  const t = useTranslate();
+  return (
+    <>
+      {entries.length ? (
+        <ul>
+          {entries.map((entry, index) => (
+            <li key={index}>
+              {typeof entry.kind === "string"
+                ? t(dependencyLabels[entry.kind])
+                : entry.kind.other}
+              {entry.target_project && (
+                <>
+                  {" "}
+                  � {t("projectTarget")}{" "}
+                  <code>{sourceIdKey(entry.target_project)}</code>
+                </>
+              )}
+              {entry.target_version && (
+                <>
+                  {" "}
+                  � {t("projectVersions")}{" "}
+                  <code>{sourceIdKey(entry.target_version)}</code>
+                </>
+              )}
+              {entry.filename && <> � {entry.filename}</>}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p>{t("projectNoDependencies")}</p>
+      )}
+      <p>{t("projectReverseUnavailable")}</p>
+    </>
   );
 }

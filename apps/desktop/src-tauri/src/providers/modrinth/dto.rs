@@ -204,6 +204,7 @@ impl ProjectFields {
                     | "issues_url"
                     | "source_url"
                     | "wiki_url"
+                    | "discord_url"
             )
         });
         let license = metadata
@@ -271,6 +272,17 @@ pub(super) struct VersionDto {
 }
 
 impl VersionDto {
+    pub(super) fn changelog(&self, project: &str) -> Result<Option<String>, SourceError> {
+        if self.project_id != project {
+            return Err(SourceError::InvalidResponse);
+        }
+        Ok(self
+            .metadata
+            .get("changelog")
+            .and_then(Value::as_str)
+            .map(str::to_owned))
+    }
+
     pub(super) fn normalize(self) -> Result<Version, SourceError> {
         let mut metadata = self.metadata;
         metadata.retain(|name, _| {

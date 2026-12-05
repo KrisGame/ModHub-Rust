@@ -1,20 +1,19 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     num::NonZeroU32,
     sync::{Arc, Mutex},
     time::Duration,
 };
 
 use modhub::providers::{
-    Continuation, DownloadAccess, FileHash, FileId, GameVersion, Operation, Pagination,
-    ReleaseChannel, VersionId,
+    Continuation, DependencyKind, DownloadAccess, FileHash, FileId, GameVersion, Operation,
+    Pagination, ProjectMember, ReleaseChannel, VersionId,
 };
 
 use super::*;
 
 const VERSION_LIMIT: u32 = 2_000;
 const PAGE_SIZE: NonZeroU32 = NonZeroU32::new(32).unwrap();
-const CHANGELOG_BUDGET: usize = 2 * 1024 * 1024;
 
 pub(super) struct ProjectViews {
     current: Mutex<Option<Arc<View>>>,
@@ -25,13 +24,7 @@ struct View {
     id: Uuid,
     project: ProjectId,
     cancel: CancellationToken,
-    versions: Mutex<KnownVersions>,
-}
-
-#[derive(Default)]
-struct KnownVersions {
-    changelogs: HashMap<VersionId, Option<String>>,
-    bytes: usize,
+    versions: Mutex<HashSet<VersionId>>,
 }
 
 impl Drop for ProjectViews {
@@ -46,6 +39,9 @@ impl Drop for ProjectViews {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum ProjectRequest {
     Overview { view: Uuid },
+    Supplement { view: Uuid },
+    Changelog { view: Uuid, version: VersionId },
+    Dependencies { view: Uuid, version: VersionId },
     Versions { view: Uuid, offset: u32 },
     Files { view: Uuid, version: VersionId },
 }
@@ -54,11 +50,18 @@ pub(crate) enum ProjectRequest {
 #[serde(tag = "action", rename_all = "snake_case")]
 pub(crate) enum ProjectData {
     Overview {
-        project: Box<Card>,
+        #[serde(flatten)]
+        details: Box<ProjectOverview>,
+    },
+    Supplement {
         description: Option<String>,
-        license: Option<String>,
-        links: Vec<Link>,
-        gallery: Vec<Image>,
+        members: Vec<ProjectMember>,
+    },
+    Changelog {
+        text: Option<String>,
+    },
+    Dependencies {
+        entries: Vec<DeclaredDependency>,
     },
     Versions {
         versions: Vec<ProjectVersion>,
@@ -66,8 +69,23 @@ pub(crate) enum ProjectData {
     },
     Files {
         files: Vec<ProjectFile>,
-        changelog: Option<String>,
     },
+}
+
+#[derive(Serialize)]
+pub(crate) struct ProjectOverview {
+    project: Card,
+    description: Option<String>,
+    license: Option<String>,
+    links: Vec<Link>,
+    gallery: Vec<Image>,
+    members: Vec<ProjectMember>,
+    categories: Option<Vec<String>>,
+    game_versions: Option<Vec<GameVersion>>,
+    loaders: Option<Vec<Loader>>,
+    downloads: Option<u64>,
+    client_side: Option<String>,
+    server_side: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -83,6 +101,8 @@ enum LinkKind {
     Source,
     Issues,
     Wiki,
+    License,
+    Discord,
 }
 
 #[derive(Serialize)]
@@ -100,6 +120,14 @@ pub(crate) struct ProjectVersion {
     loaders: Option<Vec<Loader>>,
     channel: Option<ReleaseChannel>,
     published_at_unix_ms: Option<u64>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct DeclaredDependency {
+    kind: DependencyKind,
+    target_project: Option<ProjectId>,
+    target_version: Option<VersionId>,
+    filename: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -199,6 +227,9 @@ impl Catalog {
     ) -> Result<ProjectData, AppError> {
         let view = match &request {
             ProjectRequest::Overview { view }
+            | ProjectRequest::Supplement { view }
+            | ProjectRequest::Changelog { view, .. }
+            | ProjectRequest::Dependencies { view, .. }
             | ProjectRequest::Versions { view, .. }
             | ProjectRequest::Files { view, .. } => self.project_views.get(*view)?,
         };
@@ -214,7 +245,8 @@ impl Catalog {
             let _slot = self
                 .project_views
                 .requests
-                .try_acquire()
+                .acquire()
+                .await
                 .map_err(|_| SourceError::Unavailable)?;
             tokio::time::timeout(Duration::from_secs(30), async {
                 match request {
@@ -226,6 +258,72 @@ impl Catalog {
                             return Err(SourceError::InvalidResponse);
                         }
                         Ok(project_details(&project))
+                    }
+                    ProjectRequest::Supplement { .. } => {
+                        let cancel = view.cancel.child_token();
+                        match view.project.0.source() {
+                            Source::Modrinth => {
+                                let members = provider
+                                    .project_members(view.project.clone(), cancel)
+                                    .await?;
+                                Ok(ProjectData::Supplement {
+                                    description: None,
+                                    members: bounded_members(members),
+                                })
+                            }
+                            _ => {
+                                let description = provider
+                                    .project_description(view.project.clone(), cancel)
+                                    .await?;
+                                Ok(ProjectData::Supplement {
+                                    description: description.filter(|text| !text.trim().is_empty()),
+                                    members: Vec::new(),
+                                })
+                            }
+                        }
+                    }
+                    ProjectRequest::Changelog { version, .. } => {
+                        check_known_version(&view, &version)?;
+                        let text = provider
+                            .file_changelog(
+                                view.project.clone(),
+                                version,
+                                view.cancel.child_token(),
+                            )
+                            .await?;
+                        Ok(ProjectData::Changelog {
+                            text: text.filter(|text| !text.trim().is_empty()),
+                        })
+                    }
+                    ProjectRequest::Dependencies { version, .. } => {
+                        check_known_version(&view, &version)?;
+                        let source = view.project.0.source();
+                        let entries = provider
+                            .dependencies(version.clone(), view.cancel.child_token())
+                            .await?
+                            .into_iter()
+                            .map(|dependency| {
+                                if dependency.origin != version
+                                    || dependency
+                                        .target_project
+                                        .as_ref()
+                                        .is_some_and(|id| id.0.source() != source)
+                                    || dependency
+                                        .target_version
+                                        .as_ref()
+                                        .is_some_and(|id| id.0.source() != source)
+                                {
+                                    return Err(SourceError::InvalidResponse);
+                                }
+                                Ok(DeclaredDependency {
+                                    kind: dependency.kind,
+                                    target_project: dependency.target_project,
+                                    target_version: dependency.target_version,
+                                    filename: dependency.filename,
+                                })
+                            })
+                            .collect::<Result<_, _>>()?;
+                        Ok(ProjectData::Dependencies { entries })
                     }
                     ProjectRequest::Versions { offset, .. } => {
                         project_versions(provider.as_ref(), &view, offset).await
@@ -281,16 +379,9 @@ async fn project_versions(
             return Err(SourceError::InvalidResponse);
         }
         if in_page.insert(version.id.clone())
-            && (known.changelogs.contains_key(&version.id)
-                || known.changelogs.len() < VERSION_LIMIT as usize)
+            && (known.contains(&version.id) || known.len() < VERSION_LIMIT as usize)
         {
-            if !known.changelogs.contains_key(&version.id) {
-                let changelog =
-                    metadata_text(&version.provenance.source_metadata, "changelog", 32_000)
-                        .filter(|text| known.bytes + text.len() <= CHANGELOG_BUDGET);
-                known.bytes += changelog.as_ref().map_or(0, String::len);
-                known.changelogs.insert(version.id.clone(), changelog);
-            }
+            known.insert(version.id.clone());
             versions.push(ProjectVersion {
                 id: version.id,
                 name: version.name.map(|text| bounded_text(&text, 200)),
@@ -322,14 +413,7 @@ async fn project_files(
     view: &View,
     version: VersionId,
 ) -> Result<ProjectData, SourceError> {
-    let changelog = view
-        .versions
-        .lock()
-        .unwrap()
-        .changelogs
-        .get(&version)
-        .ok_or(SourceError::InvalidRequest)?
-        .clone();
+    check_known_version(view, &version)?;
     let files = provider
         .files(version.clone(), view.cancel.child_token())
         .await?
@@ -362,7 +446,29 @@ async fn project_files(
             })
         })
         .collect::<Result<_, _>>()?;
-    Ok(ProjectData::Files { files, changelog })
+    Ok(ProjectData::Files { files })
+}
+
+fn check_known_version(view: &View, version: &VersionId) -> Result<(), SourceError> {
+    view.versions
+        .lock()
+        .unwrap()
+        .contains(version)
+        .then_some(())
+        .ok_or(SourceError::InvalidRequest)
+}
+
+fn bounded_members(members: Vec<ProjectMember>) -> Vec<ProjectMember> {
+    members
+        .into_iter()
+        .filter(|member| !member.name.trim().is_empty())
+        .take(128)
+        .map(|member| ProjectMember {
+            name: bounded_text(&member.name, 160),
+            role: member.role.map(|role| bounded_text(&role, 120)),
+            url: member.url.as_deref().and_then(safe_project_link),
+        })
+        .collect()
 }
 
 fn project_details(project: &Project) -> ProjectData {
@@ -391,6 +497,18 @@ fn project_details(project: &Project) -> ProjectData {
         });
     let links = [
         (LinkKind::Website, website),
+        (
+            LinkKind::License,
+            meta.get("license")
+                .and_then(|value| value["url"].as_str())
+                .and_then(safe_project_link),
+        ),
+        (
+            LinkKind::Discord,
+            meta.get("discord_url")
+                .and_then(|value| value.as_str())
+                .and_then(safe_project_link),
+        ),
         (
             LinkKind::Source,
             metadata_link(project, "source_url", "sourceUrl"),
@@ -429,19 +547,72 @@ fn project_details(project: &Project) -> ProjectData {
         .take(24)
         .collect();
     ProjectData::Overview {
-        project: Box::new(card_from_project(project)),
-        description: metadata_text(meta, "body", 64_000).or_else(|| {
-            project
-                .summary
+        details: Box::new(ProjectOverview {
+            project: card_from_project(project),
+            description: meta
+                .get("body")
+                .and_then(|value| value.as_str())
+                .filter(|text| !text.trim().is_empty())
+                .map(str::to_owned),
+            members: bounded_members(
+                meta.get("authors")
+                    .and_then(|value| value.as_array())
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|entry| {
+                        Some(ProjectMember {
+                            name: entry["name"].as_str()?.into(),
+                            role: None,
+                            url: entry["url"].as_str().map(str::to_owned),
+                        })
+                    })
+                    .collect(),
+            ),
+            categories: if source == Source::Curseforge {
+                meta.get("category_names")
+                    .and_then(|value| value.as_array())
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(|value| value.as_str())
+                            .take(64)
+                            .map(|name| bounded_text(name, 120))
+                            .collect()
+                    })
+            } else {
+                project.categories.as_ref().map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|item| match &item.0 {
+                            SourceId::Modrinth(key) => Some(bounded_text(key.as_str(), 120)),
+                            _ => None,
+                        })
+                        .take(64)
+                        .collect()
+                })
+            },
+            game_versions: (source == Source::Modrinth)
+                .then(|| project.game_versions.clone())
+                .flatten(),
+            loaders: (source == Source::Modrinth)
+                .then(|| project.loaders.clone())
+                .flatten(),
+            downloads: meta
+                .get(if source == Source::Modrinth {
+                    "downloads"
+                } else {
+                    "downloadCount"
+                })
+                .and_then(|value| value.as_u64()),
+            client_side: metadata_text(meta, "client_side", 80),
+            server_side: metadata_text(meta, "server_side", 80),
+            license: project
+                .license
                 .as_deref()
-                .map(|text| bounded_text(text, 2_000))
+                .map(|text| bounded_text(text, 120)),
+            links,
+            gallery,
         }),
-        license: project
-            .license
-            .as_deref()
-            .map(|text| bounded_text(text, 120)),
-        links,
-        gallery,
     }
 }
 

@@ -394,3 +394,37 @@ fn throttling_transient_errors_timeout_and_cancellation() {
         );
     });
 }
+
+#[test]
+fn full_description_and_changelog_use_distinct_scoped_endpoints() {
+    run(async {
+        let (adapter, traffic) = provider(
+            vec![
+                get(r#""<p>Full description</p>""#),
+                get(r#""<ul><li>Fix</li></ul>""#),
+            ],
+            Duration::from_secs(2),
+        );
+        let project = ProjectId(id(100));
+        let cancel = CancellationToken::new();
+        assert_eq!(
+            adapter
+                .project_description(project.clone(), cancel.clone())
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("<p>Full description</p>")
+        );
+        assert_eq!(
+            adapter
+                .file_changelog(project, VersionId(id(42)), cancel)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("<ul><li>Fix</li></ul>")
+        );
+        let traffic = traffic.lock().unwrap();
+        assert!(traffic[0].starts_with("GET /v1/mods/100/description "));
+        assert!(traffic[1].starts_with("GET /v1/mods/100/files/42/changelog "));
+    });
+}
