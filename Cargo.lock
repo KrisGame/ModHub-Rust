@@ -2384,6 +2384,7 @@ dependencies = [
  "cap-fs-ext",
  "cap-std",
  "hex",
+ "regex",
  "reqwest",
  "serde",
  "serde_json",

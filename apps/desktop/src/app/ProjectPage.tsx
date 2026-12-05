@@ -11,6 +11,10 @@ import { kindLabels, sourceName } from "./CatalogFilters";
 import { sourceIdKey } from "../shared/ipc/catalog";
 import type { CatalogCard } from "./catalog-layout";
 import { ProjectDescription, ProjectLink } from "./ProjectDescription";
+import {
+  RelationshipList,
+  ReverseRelationshipList,
+} from "./ProjectRelationships";
 import { ProjectVersions } from "./ProjectVersions";
 import { useProjectSource, useProjectSupplement } from "./project-view";
 
@@ -214,6 +218,8 @@ function ProjectOverview({
     result?.ok && !html ? result.data.members : detail.members;
   const description =
     html && result?.ok ? result.data.description : detail.description;
+  const suggestions =
+    html && result?.ok ? result.data.suggestions : detail.suggestions;
   const fields = [
     [
       t("projectLicense"),
@@ -246,6 +252,13 @@ function ProjectOverview({
       ) : (
         <ProjectDescription text={description} html={html} />
       )}
+      {!!suggestions?.length && (
+        <section>
+          <h3>{t("relationDescription")}</h3>
+          <RelationshipList entries={suggestions} />
+        </section>
+      )}
+      <ReverseRelationshipList data={detail.reverse} />
       <h3>{t("projectMembers")}</h3>
       {!html && result === null && <LoadingState label={t("projectLoading")} />}
       {!html && result && !result.ok && (

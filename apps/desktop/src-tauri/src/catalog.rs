@@ -5,6 +5,7 @@ use std::{
 };
 
 use modhub::{
+    dependencies::{discovery::DiscoveryCatalog, evaluation::ReverseIndex},
     error::{AppError, ErrorCode},
     matching::catalog::{CatalogMatching, LIFETIME, Membership},
     providers::{
@@ -107,12 +108,19 @@ struct Work {
     deliver: Deliver,
     pages: HashMap<Source, PageQueue>,
     matching: Mutex<Option<Matching>>,
+    relationships: Mutex<Option<RelationSearch>>,
+    metadata_deadline: tokio::time::Instant,
+}
+
+#[derive(Default)]
+struct RelationSearch {
+    catalog: DiscoveryCatalog,
+    reverse: ReverseIndex,
 }
 
 struct Matching {
     engine: CatalogMatching,
     published: Vec<Membership>,
-    deadline: tokio::time::Instant,
 }
 
 struct PageQueue {
@@ -221,6 +229,8 @@ impl Catalog {
             return Err(invalid());
         }
         let work = Arc::new(Work {
+            relationships: Mutex::new(Some(RelationSearch::default())),
+            metadata_deadline: tokio::time::Instant::now() + LIFETIME,
             matching: Mutex::new(
                 (query.sources.contains(&Source::Modrinth)
                     && query.sources.contains(&Source::Curseforge)
@@ -236,7 +246,6 @@ impl Catalog {
                         .unwrap_or_default(),
                     ),
                     published: Vec::new(),
-                    deadline: tokio::time::Instant::now() + LIFETIME,
                 }),
             ),
             pages: query
@@ -371,19 +380,11 @@ pub(crate) struct CategoryOption {
 async fn search(work: Arc<Work>, providers: &[(Source, Provider); 3]) {
     let mut tasks = JoinSet::new();
     let mut sources = HashMap::new();
-    let deadline = work
-        .matching
-        .lock()
-        .unwrap()
-        .as_ref()
-        .map(|state| state.deadline);
-    if let Some(deadline) = deadline {
-        let expiry = work.clone();
-        tasks.spawn(async move {
-            tokio::time::sleep_until(deadline).await;
-            expiry.expire_matching();
-        });
-    }
+    let expiry = work.clone();
+    tasks.spawn(async move {
+        tokio::time::sleep_until(expiry.metadata_deadline).await;
+        expiry.expire_matching();
+    });
     for (source, provider) in providers {
         if let Some(slot) = work.pages.get(source) {
             let receive = slot.receive.lock().unwrap().take().unwrap();
@@ -442,10 +443,13 @@ impl Work {
         if self.cancel.is_cancelled() {
             return;
         }
-        let matches = if matching
-            .as_ref()
-            .is_some_and(|state| tokio::time::Instant::now() >= state.deadline)
-        {
+        let fresh = tokio::time::Instant::now() < self.metadata_deadline;
+        if fresh && let Some(relations) = self.relationships.lock().unwrap().as_mut() {
+            for project in observed {
+                relations.catalog.observe(project);
+            }
+        }
+        let matches = if !fresh {
             matching
                 .take()
                 .filter(|state| !state.published.is_empty())
@@ -472,6 +476,7 @@ impl Work {
 
     fn expire_matching(&self) {
         let mut matching = self.matching.lock().unwrap();
+        self.relationships.lock().unwrap().take();
         if matching
             .take()
             .is_some_and(|state| !state.published.is_empty())

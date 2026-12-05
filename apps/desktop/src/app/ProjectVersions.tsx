@@ -3,6 +3,7 @@ import { loaders, sourceIdKey } from "../shared/ipc/catalog";
 import type { DeclaredDependency, ProjectVersion } from "../shared/ipc/project";
 import { ErrorState, LoadingState } from "../shared/ui/RequestStatus";
 import { ProjectDescription, ProjectLink } from "./ProjectDescription";
+import { RelationshipList } from "./ProjectRelationships";
 import {
   useProjectFiles,
   useProjectVersions,
@@ -335,7 +336,14 @@ function VersionSupplement({
           <p>{t("projectMissing")}</p>
         )
       ) : (
-        <DeclaredDependencies entries={result.data.entries} />
+        <>
+          {result.data.assessments?.length ? (
+            <RelationshipList entries={result.data.assessments} />
+          ) : (
+            <DeclaredDependencies entries={result.data.entries} />
+          )}
+          {result.data.truncated && <p>{t("relationTruncated")}</p>}
+        </>
       )}
     </section>
   );
@@ -380,7 +388,6 @@ function DeclaredDependencies({ entries }: { entries: DeclaredDependency[] }) {
       ) : (
         <p>{t("projectNoDependencies")}</p>
       )}
-      <p>{t("projectReverseUnavailable")}</p>
     </>
   );
 }

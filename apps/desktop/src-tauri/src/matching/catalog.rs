@@ -258,7 +258,7 @@ fn observations(
     result
 }
 
-fn project_url(project: &Project) -> Option<String> {
+pub(crate) fn project_url(project: &Project) -> Option<String> {
     let slug = project.slug.as_deref()?;
     let kind = project.kinds.as_ref()?.first()?;
     let source = project.id.0.source();
@@ -315,7 +315,7 @@ fn slug_valid(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
-fn exact_url(raw: &str, source: Source) -> Option<String> {
+pub(crate) fn exact_url(raw: &str, source: Source) -> Option<String> {
     if raw.len() > 512 {
         return None;
     }

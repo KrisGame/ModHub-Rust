@@ -106,7 +106,7 @@ pub fn with_candidate_index<R>(operation: impl FnOnce(&mut CandidateIndex) -> R)
 }
 
 impl CandidateIndex {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             entries: BTreeMap::new(),
             postings: BTreeMap::new(),
@@ -225,6 +225,24 @@ impl CandidateIndex {
             })
             .collect();
         Ok(batch)
+    }
+
+    /// Exact reference lookup includes the origin provider. A saturated posting
+    /// cannot produce a unique answer even when a subset of its IDs is known.
+    pub(crate) fn reference_ids(
+        &self,
+        reason: Reason,
+        value: &str,
+    ) -> Result<impl Iterator<Item = &ProjectId>, IndexError> {
+        let sources = self.postings.get(&Key::Text(reason, value.to_owned()));
+        if sources
+            .is_some_and(|sources| sources.values().map(BTreeSet::len).sum::<usize>() > MAX_BUCKET)
+        {
+            return Err(IndexError::Capacity);
+        }
+        Ok(sources
+            .into_iter()
+            .flat_map(|sources| sources.values().flatten()))
     }
 }
 

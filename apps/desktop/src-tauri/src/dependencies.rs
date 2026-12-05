@@ -1,6 +1,9 @@
 //! Dependency observations in memory. A declaration records what a source
 //! reports, even when its target is unresolved or the declaration conflicts.
 
+pub mod discovery;
+pub mod evaluation;
+
 use crate::{
     matching::{Artifact, CanonicalProjectId, catalog::Membership},
     providers::{
@@ -9,14 +12,14 @@ use crate::{
     },
 };
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, serde::Serialize)]
 pub struct RelationOrigin {
     pub project: ProjectId,
     /// None denotes project scope. An artifact denotes version or file scope.
     pub artifact: Option<Artifact>,
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, Ord, PartialEq, PartialOrd, serde::Serialize)]
 pub struct RelationTarget {
     pub project: Option<ProjectId>,
     pub artifact: Option<Artifact>,
@@ -45,7 +48,8 @@ impl RelationTarget {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum RelationKind {
     Required,
     Optional,
@@ -54,6 +58,9 @@ pub enum RelationKind {
     Embedded,
     Addon,
     Dependent,
+    Mention,
+    Ambiguous,
+    NotRequired,
     Unknown(String),
 }
 
@@ -69,7 +76,8 @@ impl From<&DependencyKind> for RelationKind {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum EvidenceSource {
     OfficialApi,
     FileMetadata,
@@ -80,7 +88,8 @@ pub enum EvidenceSource {
     UserConfirmation,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum EvidenceStatus {
     Declared,
     Confirmed,
@@ -89,7 +98,7 @@ pub enum EvidenceStatus {
     Contradictory,
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, Ord, PartialEq, PartialOrd, serde::Serialize)]
 pub struct RelationContext {
     pub game_versions: Option<Vec<GameVersion>>,
     pub loaders: Option<Vec<Loader>>,
@@ -165,6 +174,12 @@ impl DependencyObservation {
             Some(file) => Artifact::File(file),
             None => Artifact::Version(declaration.origin),
         };
+        let kind = match (&declaration.kind, source) {
+            (DependencyKind::Other(raw), Source::Local) if raw == "recommended" => {
+                RelationKind::Recommended
+            }
+            _ => RelationKind::from(&declaration.kind),
+        };
         Ok(Self {
             origin: RelationOrigin {
                 project: project.clone(),
@@ -176,7 +191,7 @@ impl DependencyObservation {
                 filename: declaration.filename,
                 declared_mod_id,
             },
-            kind: RelationKind::from(&declaration.kind),
+            kind,
             context: RelationContext {
                 version_constraint: declaration.constraint,
                 ..RelationContext::default()
@@ -188,5 +203,7 @@ impl DependencyObservation {
     }
 }
 
+#[cfg(test)]
+mod evidence_tests;
 #[cfg(test)]
 mod tests;

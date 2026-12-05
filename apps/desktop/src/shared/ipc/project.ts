@@ -45,6 +45,60 @@ export interface DeclaredDependency {
   filename: string | null;
 }
 
+type RelationStatus =
+  "declared" | "confirmed" | "inferred" | "unknown" | "contradictory";
+type RelationArtifact =
+  | { scope: "version"; id: VersionId }
+  | { scope: "file"; id: ProjectFile["id"] };
+export interface AssessedRelationship {
+  origin: { project: ProjectId; artifact: RelationArtifact | null };
+  target: {
+    project: ProjectId | null;
+    artifact: RelationArtifact | null;
+    filename: string | null;
+    declared_mod_id: string | null;
+  };
+  label: string | null;
+  kind:
+    | "required"
+    | "optional"
+    | "recommended"
+    | "incompatible"
+    | "embedded"
+    | "addon"
+    | "dependent"
+    | "mention"
+    | "ambiguous"
+    | "not_required"
+    | { unknown: string };
+  context: {
+    game_versions: string[] | null;
+    loaders: Loader[] | null;
+    version_constraint: string | null;
+  };
+  existence: RelationStatus;
+  kind_status: RelationStatus;
+  reason: string;
+  identity_reason?: string | null;
+  evidence: {
+    origin: AssessedRelationship["origin"];
+    source: string;
+    observed_at_unix_ms: number | null;
+    api_version: string | null;
+    rule: string;
+    locator: string | null;
+  }[];
+}
+
+export interface ReverseRelationships {
+  coverage: "partial" | "unavailable";
+  entries: {
+    origin_kind: Card["kind"];
+    observation: AssessedRelationship;
+  }[];
+  official_url: string | null;
+}
+
 interface Requests {
   supplement: Record<string, never>;
   changelog: { version: VersionId };
@@ -55,14 +109,24 @@ interface Requests {
 }
 
 interface Responses {
-  supplement: { description: string | null; members: ProjectMember[] };
+  supplement: {
+    description: string | null;
+    members: ProjectMember[];
+    suggestions?: AssessedRelationship[];
+  };
   changelog: { text: string | null };
-  dependencies: { entries: DeclaredDependency[] };
+  dependencies: {
+    entries: DeclaredDependency[];
+    assessments?: AssessedRelationship[];
+    truncated?: boolean;
+  };
   overview: {
     project: Pick<Card, "id" | "title" | "summary" | "kind" | "author"> & {
       icon_url: string | null;
     };
     description: string | null;
+    suggestions?: AssessedRelationship[];
+    reverse?: ReverseRelationships;
     license: string | null;
     members: ProjectMember[];
     categories: string[] | null;

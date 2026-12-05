@@ -133,3 +133,133 @@ fn modrinth_live() -> Result<(), SourceError> {
 fn curseforge_live() -> Result<(), SourceError> {
     tauri::async_runtime::block_on(verify(&CurseForgeProvider::from_env()?, "JEI", "jei"))
 }
+
+#[test]
+#[ignore = "explicit authorization for selected live dependency metadata"]
+fn modrinth_dependency_evidence_live() -> Result<(), SourceError> {
+    use modhub::{
+        dependencies::{
+            DependencyObservation, EvidenceStatus, RelationKind,
+            discovery::DiscoveryCatalog,
+            evaluation::{ReverseCoverage, ReverseIndex, evaluate},
+        },
+        providers::{ProjectId, SourceId, VersionId},
+    };
+
+    tauri::async_runtime::block_on(async {
+        let provider = ModrinthProvider::new()?;
+        let cancel = CancellationToken::new();
+        let id = |value: &str| SourceId::Modrinth(value.to_owned().try_into().unwrap());
+        let mut catalog = DiscoveryCatalog::default();
+        let subject = provider
+            .project(ProjectId(id("MehxyiU4")), cancel.child_token())
+            .await?;
+        let version = VersionId(id("w3EpQ8Oq"));
+        let declarations = provider
+            .dependencies(version.clone(), cancel.child_token())
+            .await?;
+        let declarations = declarations
+            .into_iter()
+            .map(|edge| DependencyObservation::from_provider(&subject.id, &version, edge))
+            .collect::<Result<Vec<_>, _>>()?;
+        let targets = ["5sy6g3kz", "46KJle7n"].map(|key| ProjectId(id(key)));
+        for target in &targets {
+            catalog.observe(
+                &provider
+                    .project(target.clone(), cancel.child_token())
+                    .await?,
+            );
+        }
+        let description = subject
+            .provenance
+            .source_metadata
+            .get("body")
+            .and_then(serde_json::Value::as_str)
+            .ok_or(SourceError::InvalidResponse)?;
+        let start = std::time::Instant::now();
+        let suggestions = evaluate(&catalog.discover(
+            &subject.id,
+            description,
+            subject.provenance.fetched_at_unix_ms,
+        ));
+        let elapsed = start.elapsed().as_micros();
+        for target in &targets {
+            assert!(
+                suggestions
+                    .iter()
+                    .any(|row| row.target.project.as_ref() == Some(target)
+                        && row.kind == RelationKind::Required
+                        && row.kind_status == EvidenceStatus::Inferred)
+            );
+        }
+        let unbound = suggestions
+            .iter()
+            .filter(|row| row.target.project.is_none())
+            .count();
+        let uncertain = suggestions
+            .iter()
+            .filter(|row| {
+                row.target.project.is_none() || row.kind_status == EvidenceStatus::Unknown
+            })
+            .count();
+        let declared_targets = evaluate(&declarations)
+            .iter()
+            .filter(|row| {
+                row.target
+                    .project
+                    .as_ref()
+                    .is_some_and(|target| targets.contains(target))
+                    && row.kind == RelationKind::Required
+                    && row.kind_status == EvidenceStatus::Confirmed
+            })
+            .count();
+        let mut warm: Vec<_> = (0..100)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                std::hint::black_box(evaluate(&catalog.discover(
+                    &subject.id,
+                    description,
+                    subject.provenance.fetched_at_unix_ms,
+                )));
+                start.elapsed().as_micros()
+            })
+            .collect();
+        warm.sort_unstable();
+        println!(
+            "real Cataclysmic Combat: version declarations={}, {declared_targets}/2 named targets declared required, 2/2 textual candidates, {uncertain}/{} uncertain observations ({unbound} without a bound target), discovery us cold={elapsed} warm p50={} p95={}",
+            declarations.len(),
+            suggestions.len(),
+            warm[50],
+            warm[95]
+        );
+
+        let jer = ProjectId(id("uEfK2CXF"));
+        let jei = ProjectId(id("u6dRKJwZ"));
+        let version = VersionId(id("YeJizbIC"));
+        let observations = provider
+            .dependencies(version.clone(), cancel.child_token())
+            .await?
+            .into_iter()
+            .map(|edge| DependencyObservation::from_provider(&jer, &version, edge))
+            .collect::<Result<Vec<_>, _>>()?;
+        let rows = evaluate(&observations);
+        let forward = observations.first().ok_or(SourceError::InvalidResponse)?;
+        let mut reverse = ReverseIndex::default();
+        reverse.replace(forward.origin.clone(), &rows);
+        let result = reverse.read(&jei, &catalog, None);
+        assert_eq!(result.coverage, ReverseCoverage::Partial);
+        assert!(
+            result
+                .entries
+                .iter()
+                .any(|entry| entry.observation.origin.project == jer
+                    && entry.observation.kind == RelationKind::Required
+                    && entry.observation.kind_status == EvidenceStatus::Confirmed)
+        );
+        println!(
+            "real JEI: {} observed dependents via JER version metadata; coverage=partial",
+            result.entries.len()
+        );
+        Ok(())
+    })
+}

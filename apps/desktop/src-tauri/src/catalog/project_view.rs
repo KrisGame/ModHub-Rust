@@ -6,7 +6,11 @@ use std::{
 };
 
 use modhub::{
-    dependencies::{DependencyObservation, RelationTarget},
+    dependencies::{
+        DependencyObservation, RelationContext, RelationOrigin, RelationTarget,
+        discovery::{DiscoveryCatalog, official_dependents_page},
+        evaluation::{AssessedRelationship, ReverseRelationships, evaluate},
+    },
     matching::Artifact,
     providers::{
         Continuation, Dependency, DependencyKind, DownloadAccess, FileHash, FileId, GameVersion,
@@ -17,6 +21,7 @@ use modhub::{
 use super::*;
 
 const VERSION_LIMIT: u32 = 2_000;
+const RELATION_LIMIT: usize = 128;
 const PAGE_SIZE: NonZeroU32 = NonZeroU32::new(32).unwrap();
 
 pub(super) struct ProjectViews {
@@ -28,7 +33,8 @@ struct View {
     id: Uuid,
     project: ProjectId,
     cancel: CancellationToken,
-    versions: Mutex<HashSet<VersionId>>,
+    versions: Mutex<HashMap<VersionId, RelationContext>>,
+    search: std::sync::Weak<Work>,
 }
 
 impl Drop for ProjectViews {
@@ -60,12 +66,15 @@ pub(crate) enum ProjectData {
     Supplement {
         description: Option<String>,
         members: Vec<ProjectMember>,
+        suggestions: Vec<AssessedRelationship>,
     },
     Changelog {
         text: Option<String>,
     },
     Dependencies {
         entries: Vec<DeclaredDependency>,
+        assessments: Vec<AssessedRelationship>,
+        truncated: bool,
     },
     Versions {
         versions: Vec<ProjectVersion>,
@@ -80,6 +89,8 @@ pub(crate) enum ProjectData {
 pub(crate) struct ProjectOverview {
     project: Card,
     description: Option<String>,
+    suggestions: Vec<AssessedRelationship>,
+    reverse: ReverseRelationships,
     license: Option<String>,
     links: Vec<Link>,
     gallery: Vec<Image>,
@@ -139,22 +150,71 @@ impl DeclaredDependency {
         project: &ProjectId,
         version: &VersionId,
         dependency: Dependency,
-    ) -> Result<Self, SourceError> {
+    ) -> Result<(Self, DependencyObservation), SourceError> {
         let kind = dependency.kind.clone();
+        if dependency
+            .target_project
+            .as_ref()
+            .is_some_and(|id| !bounded_id(&id.0))
+            || dependency
+                .target_version
+                .as_ref()
+                .is_some_and(|id| !bounded_id(&id.0))
+        {
+            return Err(SourceError::InvalidResponse);
+        }
+        let observation = DependencyObservation::from_provider(project, version, dependency)?;
         let RelationTarget {
             project,
             artifact,
             filename,
             ..
-        } = DependencyObservation::from_provider(project, version, dependency)?.target;
-        Ok(Self {
-            kind,
-            target_project: project,
-            target_version: artifact.map(|artifact| match artifact {
-                Artifact::Version(version) => version,
-                Artifact::File(file) => file.version,
-            }),
-            filename,
+        } = &observation.target;
+        Ok((
+            Self {
+                kind,
+                target_project: project.clone(),
+                target_version: artifact.as_ref().map(|artifact| match artifact {
+                    Artifact::Version(version) => version.clone(),
+                    Artifact::File(file) => file.version.clone(),
+                }),
+                filename: filename.clone(),
+            },
+            observation,
+        ))
+    }
+}
+
+impl View {
+    fn with_relations<T>(&self, action: impl FnOnce(&mut RelationSearch) -> T) -> Option<T> {
+        let work = self.search.upgrade()?;
+        let mut state = work.relationships.lock().unwrap();
+        if self.cancel.is_cancelled()
+            || work.cancel.is_cancelled()
+            || tokio::time::Instant::now() >= work.metadata_deadline
+        {
+            return None;
+        }
+        state.as_mut().map(action)
+    }
+
+    fn discover(
+        &self,
+        description: Option<&str>,
+        observed_at: Option<u64>,
+    ) -> Vec<AssessedRelationship> {
+        let Some(description) = description.filter(|text| !text.trim().is_empty()) else {
+            return Vec::new();
+        };
+        self.with_relations(|state| {
+            evaluate(
+                &state
+                    .catalog
+                    .discover(&self.project, description, observed_at),
+            )
+        })
+        .unwrap_or_else(|| {
+            evaluate(&DiscoveryCatalog::default().discover(&self.project, description, observed_at))
         })
     }
 }
@@ -191,6 +251,7 @@ impl ProjectViews {
         id: Uuid,
         project: ProjectId,
         parent: &CancellationToken,
+        search: std::sync::Weak<Work>,
     ) -> Result<Arc<View>, SourceError> {
         if id.get_version() != Some(uuid::Version::Random)
             || id.get_variant() != uuid::Variant::RFC4122
@@ -211,6 +272,7 @@ impl ProjectViews {
             project,
             cancel: parent.child_token(),
             versions: Mutex::default(),
+            search,
         });
         if let Some(old) = current.replace(view.clone()) {
             old.cancel.cancel();
@@ -242,7 +304,17 @@ impl Catalog {
         view: Uuid,
         project: ProjectId,
     ) -> Result<(), AppError> {
-        self.project_views.open(view, project, &self.closed)?;
+        let search = self
+            .inbox
+            .queue
+            .lock()
+            .unwrap()
+            .latest
+            .as_ref()
+            .map(Arc::downgrade)
+            .unwrap_or_default();
+        self.project_views
+            .open(view, project, &self.closed, search)?;
         Ok(())
     }
 
@@ -286,7 +358,26 @@ impl Catalog {
                         if project.id != view.project {
                             return Err(SourceError::InvalidResponse);
                         }
-                        Ok(project_details(&project))
+                        let description = project
+                            .provenance
+                            .source_metadata
+                            .get("body")
+                            .and_then(serde_json::Value::as_str)
+                            .or(project.summary.as_deref());
+                        let suggestions =
+                            view.discover(description, project.provenance.fetched_at_unix_ms);
+                        let official = official_dependents_page(&project);
+                        let reverse = view
+                            .with_relations(|state| {
+                                state
+                                    .reverse
+                                    .read(&view.project, &state.catalog, official.clone())
+                            })
+                            .unwrap_or(ReverseRelationships {
+                                official_url: official,
+                                ..ReverseRelationships::default()
+                            });
+                        Ok(project_details(&project, suggestions, reverse))
                     }
                     ProjectRequest::Supplement { .. } => {
                         let cancel = view.cancel.child_token();
@@ -298,15 +389,18 @@ impl Catalog {
                                 Ok(ProjectData::Supplement {
                                     description: None,
                                     members: bounded_members(members),
+                                    suggestions: Vec::new(),
                                 })
                             }
                             _ => {
                                 let description = provider
                                     .project_description(view.project.clone(), cancel)
                                     .await?;
+                                let suggestions = view.discover(description.as_deref(), None);
                                 Ok(ProjectData::Supplement {
                                     description: description.filter(|text| !text.trim().is_empty()),
                                     members: Vec::new(),
+                                    suggestions,
                                 })
                             }
                         }
@@ -325,11 +419,20 @@ impl Catalog {
                         })
                     }
                     ProjectRequest::Dependencies { version, .. } => {
-                        check_known_version(&view, &version)?;
-                        let entries = provider
+                        let context = view
+                            .versions
+                            .lock()
+                            .unwrap()
+                            .get(&version)
+                            .cloned()
+                            .ok_or(SourceError::InvalidRequest)?;
+                        let declarations = provider
                             .dependencies(version.clone(), view.cancel.child_token())
-                            .await?
+                            .await?;
+                        let truncated = declarations.len() > RELATION_LIMIT;
+                        let (entries, mut observations): (Vec<_>, Vec<_>) = declarations
                             .into_iter()
+                            .take(RELATION_LIMIT)
                             .map(|dependency| {
                                 DeclaredDependency::from_provider(
                                     &view.project,
@@ -337,8 +440,33 @@ impl Catalog {
                                     dependency,
                                 )
                             })
-                            .collect::<Result<_, _>>()?;
-                        Ok(ProjectData::Dependencies { entries })
+                            .collect::<Result<Vec<_>, _>>()?
+                            .into_iter()
+                            .unzip();
+                        for observation in &mut observations {
+                            observation.context.game_versions = context.game_versions.clone();
+                            observation.context.loaders = context.loaders.clone();
+                        }
+                        view.with_relations(|state| {
+                            for observation in &mut observations {
+                                state.catalog.bind_descriptor_target(observation);
+                            }
+                        });
+                        let assessments = evaluate(&observations);
+                        view.with_relations(|state| {
+                            state.reverse.replace(
+                                RelationOrigin {
+                                    project: view.project.clone(),
+                                    artifact: Some(Artifact::Version(version)),
+                                },
+                                &assessments,
+                            )
+                        });
+                        Ok(ProjectData::Dependencies {
+                            entries,
+                            assessments,
+                            truncated,
+                        })
                     }
                     ProjectRequest::Versions { offset, .. } => {
                         project_versions(provider.as_ref(), &view, offset).await
@@ -394,9 +522,24 @@ async fn project_versions(
             return Err(SourceError::InvalidResponse);
         }
         if in_page.insert(version.id.clone())
-            && (known.contains(&version.id) || known.len() < VERSION_LIMIT as usize)
+            && (known.contains_key(&version.id) || known.len() < VERSION_LIMIT as usize)
         {
-            known.insert(version.id.clone());
+            known.insert(
+                version.id.clone(),
+                RelationContext {
+                    game_versions: version
+                        .game_versions
+                        .as_ref()
+                        .filter(|versions| versions.len() <= 16)
+                        .cloned(),
+                    loaders: version
+                        .loaders
+                        .as_ref()
+                        .filter(|loaders| loaders.len() <= 8)
+                        .cloned(),
+                    version_constraint: None,
+                },
+            );
             versions.push(ProjectVersion {
                 id: version.id,
                 name: version.name.map(|text| bounded_text(&text, 200)),
@@ -468,7 +611,7 @@ fn check_known_version(view: &View, version: &VersionId) -> Result<(), SourceErr
     view.versions
         .lock()
         .unwrap()
-        .contains(version)
+        .contains_key(version)
         .then_some(())
         .ok_or(SourceError::InvalidRequest)
 }
@@ -486,7 +629,11 @@ fn bounded_members(members: Vec<ProjectMember>) -> Vec<ProjectMember> {
         .collect()
 }
 
-fn project_details(project: &Project) -> ProjectData {
+fn project_details(
+    project: &Project,
+    suggestions: Vec<AssessedRelationship>,
+    reverse: ReverseRelationships,
+) -> ProjectData {
     let source = project.id.0.source();
     let meta = &project.provenance.source_metadata;
     let website = project
@@ -564,6 +711,8 @@ fn project_details(project: &Project) -> ProjectData {
     ProjectData::Overview {
         details: Box::new(ProjectOverview {
             project: card_from_project(project),
+            suggestions,
+            reverse,
             description: meta
                 .get("body")
                 .and_then(|value| value.as_str())
@@ -698,14 +847,16 @@ mod tests {
             "provenance": {"source_metadata": {"private_fixture": "omitted"}}
         }))
         .unwrap();
-        let entry =
+        let (entry, _) =
             DeclaredDependency::from_provider(&project, &version, declaration.clone()).unwrap();
         assert_eq!(
             serde_json::to_value(ProjectData::Dependencies {
-                entries: vec![entry]
+                entries: vec![entry],
+                assessments: Vec::new(),
+                truncated: false,
             })
             .unwrap(),
-            json!({"action": "dependencies", "entries": [{
+            json!({"action": "dependencies", "assessments": [], "truncated": false, "entries": [{
                 "kind": {"other": "future-relation"},
                 "target_project": null,
                 "target_version": {"source": "modrinth", "id": "TargetVersion"},
@@ -723,16 +874,23 @@ mod tests {
     fn switching_project_source_cancels_the_old_view_but_its_close_is_harmless() {
         let views = ProjectViews::new();
         let parent = CancellationToken::new();
-        let first = views.open(Uuid::new_v4(), id("modrinth"), &parent).unwrap();
+        let first = views
+            .open(Uuid::new_v4(), id("modrinth"), &parent, Default::default())
+            .unwrap();
         let second = views
-            .open(Uuid::new_v4(), id("curseforge"), &parent)
+            .open(
+                Uuid::new_v4(),
+                id("curseforge"),
+                &parent,
+                Default::default(),
+            )
             .unwrap();
         views.close(first.id);
         assert!(first.cancel.is_cancelled());
         assert_eq!(views.get(second.id).unwrap().project, id("curseforge"));
         assert!(!second.cancel.is_cancelled());
         assert!(matches!(
-            views.open(second.id, id("modrinth"), &parent),
+            views.open(second.id, id("modrinth"), &parent, Default::default()),
             Err(SourceError::InvalidRequest)
         ));
         views.close(second.id);
@@ -758,7 +916,12 @@ mod tests {
             }}
         }))
         .unwrap();
-        let data = serde_json::to_value(project_details(&project)).unwrap();
+        let data = serde_json::to_value(project_details(
+            &project,
+            Vec::new(),
+            ReverseRelationships::default(),
+        ))
+        .unwrap();
         assert_eq!(data["links"].as_array().unwrap().len(), 2);
         assert_eq!(data["gallery"].as_array().unwrap().len(), 1);
         assert!(data["description"].is_null());
