@@ -1,6 +1,7 @@
 //! Dependency observations in memory. A declaration records what a source
 //! reports, even when its target is unresolved or the declaration conflicts.
 
+pub mod compatibility;
 pub mod discovery;
 pub mod evaluation;
 pub mod graph;
@@ -106,6 +107,10 @@ pub struct RelationContext {
     pub loaders: Option<Vec<Loader>>,
     /// Source expression. Its syntax is specific to the source or loader.
     pub version_constraint: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub constraint_syntax: Option<compatibility::versions::Syntax>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sides: Option<Vec<compatibility::Side>>,
 }
 
 /// A literal equality is the only expression shared across provider dialects
@@ -193,6 +198,41 @@ impl DependencyObservation {
             }
             _ => RelationKind::from(&declaration.kind),
         };
+        let descriptor = declaration
+            .provenance
+            .source_metadata
+            .get("descriptor")
+            .and_then(serde_json::Value::as_str);
+        let constraint_syntax = match descriptor {
+            Some("fabric.mod.json") => Some(compatibility::versions::Syntax::Fabric),
+            Some("quilt.mod.json") => Some(compatibility::versions::Syntax::Quilt),
+            Some("META-INF/mods.toml" | "META-INF/neoforge.mods.toml") => {
+                Some(compatibility::versions::Syntax::Maven)
+            }
+            _ => None,
+        };
+        let side = declaration
+            .provenance
+            .source_metadata
+            .get("declaration")
+            .and_then(|value| match descriptor {
+                Some("META-INF/mods.toml" | "META-INF/neoforge.mods.toml") => value.get("side"),
+                Some("quilt.mod.json") => value.get("environment"),
+                _ => None,
+            });
+        let sides = side.map(|value| match value.as_str() {
+            Some("CLIENT" | "client") => vec![compatibility::Side::Client],
+            Some("SERVER" | "dedicated_server") => vec![compatibility::Side::Server],
+            Some("BOTH" | "*") => vec![compatibility::Side::Client, compatibility::Side::Server],
+            _ => Vec::new(),
+        });
+        let loaders = match descriptor {
+            Some("fabric.mod.json") => Some(vec![Loader::Fabric]),
+            Some("quilt.mod.json") => Some(vec![Loader::Quilt]),
+            Some("META-INF/mods.toml") => Some(vec![Loader::Forge]),
+            Some("META-INF/neoforge.mods.toml") => Some(vec![Loader::NeoForge]),
+            _ => None,
+        };
         Ok(Self {
             origin: RelationOrigin {
                 project: project.clone(),
@@ -207,6 +247,9 @@ impl DependencyObservation {
             kind,
             context: RelationContext {
                 version_constraint: declaration.constraint,
+                constraint_syntax,
+                sides,
+                loaders,
                 ..RelationContext::default()
             },
             evidence_source,

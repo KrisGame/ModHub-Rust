@@ -268,8 +268,9 @@ fn modrinth_dependency_evidence_live() -> Result<(), SourceError> {
 fn modrinth_dependency_graph_live() -> Result<(), SourceError> {
     use modhub::{
         dependencies::{
+            compatibility::{Code, Field, Inputs, Side, State},
             discovery::DiscoveryCatalog,
-            graph::{EdgeRole, Selection},
+            graph::{EdgeRole, Problem, Selection},
             resolver::{ResolveLimits, ResolveRequest, Resolver},
         },
         providers::{GameVersion, Loader, ProjectId, SourceId, VersionId, VersionReadScope},
@@ -331,8 +332,9 @@ fn modrinth_dependency_graph_live() -> Result<(), SourceError> {
             version: cat_version,
             file: None,
         };
+        let started = std::time::Instant::now();
         let report = resolver
-            .resolve(
+            .resolve_compatible(
                 ResolveRequest {
                     revision: uuid::Uuid::new_v4(),
                     roots: &[root],
@@ -341,9 +343,21 @@ fn modrinth_dependency_graph_live() -> Result<(), SourceError> {
                     memberships: &[],
                     observations: &observations,
                 },
+                &Inputs {
+                    side: Some(Side::Client),
+                    ..Default::default()
+                },
                 token.child_token(),
             )
             .await?;
+        println!(
+            "Resolver wall time including provider I/O: {:?}",
+            started.elapsed()
+        );
+        println!(
+            "Compatibility state: {:?}",
+            report.compatibility.as_ref().unwrap().state
+        );
         println!(
             "Cataclysmic Combat ({game_version:?}, {loader:?}): nodes={} edges={} complete={} stats={:?} issues={:?}",
             report.graph.nodes.len(),
@@ -375,6 +389,18 @@ fn modrinth_dependency_graph_live() -> Result<(), SourceError> {
                 .all(|edge| edge.to.is_none())
         );
 
+        let compatibility = report.compatibility.as_ref().unwrap();
+        assert_eq!(compatibility.state, State::Incompatible);
+        assert!(
+            compatibility
+                .findings
+                .iter()
+                .any(|finding| !finding.paths.is_empty()
+                    && matches!(&finding.issue.problem,
+                Problem::ArtifactCompatibility(assessment) if assessment.reasons.iter().any(|reason|
+                    reason.field == Field::GameVersion && reason.code == Code::Mismatch)))
+        );
+
         let game_version = GameVersion("1.20.1".to_owned().try_into().unwrap());
         let loader = Loader::Fabric;
         let root = Selection {
@@ -382,8 +408,9 @@ fn modrinth_dependency_graph_live() -> Result<(), SourceError> {
             version: VersionId(id("sN5qsxEU")),
             file: None,
         };
+        let started = std::time::Instant::now();
         let report = resolver
-            .resolve(
+            .resolve_compatible(
                 ResolveRequest {
                     revision: uuid::Uuid::new_v4(),
                     roots: std::slice::from_ref(&root),
@@ -392,9 +419,21 @@ fn modrinth_dependency_graph_live() -> Result<(), SourceError> {
                     memberships: &[],
                     observations: &[],
                 },
+                &Inputs {
+                    side: Some(Side::Client),
+                    ..Default::default()
+                },
                 token.child_token(),
             )
             .await?;
+        println!(
+            "Resolver wall time including provider I/O: {:?}",
+            started.elapsed()
+        );
+        println!(
+            "Compatibility state: {:?}",
+            report.compatibility.as_ref().unwrap().state
+        );
         println!(
             "Wizards (RPG Series) {:?} (1.20.1 Fabric): nodes={} edges={} complete={} stats={:?} issues={:?}",
             root.version,
@@ -404,6 +443,8 @@ fn modrinth_dependency_graph_live() -> Result<(), SourceError> {
             report.stats,
             report.graph.issues
         );
+        assert!(report.graph.is_complete());
+        assert_eq!(report.compatibility.as_ref().unwrap().state, State::Unknown);
         let transitive = report
             .graph
             .nodes

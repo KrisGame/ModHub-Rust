@@ -209,6 +209,7 @@ fn assess(
                     &other.context.game_versions,
                 )
                 && context_overlaps(&observation.context.loaders, &other.context.loaders)
+                && context_overlaps(&observation.context.sides, &other.context.sides)
                 && same_target(&observation.target, &other.target)
                 && kinds_conflict(&observation.kind, &other.kind)
                 && !(defer_incompatibility && matches!(

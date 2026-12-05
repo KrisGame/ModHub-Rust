@@ -161,7 +161,8 @@ pub(super) fn normalize(
 fn exact_game_version<'a>(range: &'a str, loader: &Loader) -> Option<&'a str> {
     let value = match loader {
         Loader::Forge | Loader::NeoForge => range.strip_prefix('[')?.strip_suffix(']')?,
-        Loader::Fabric | Loader::Quilt => range.strip_prefix('=').unwrap_or(range),
+        Loader::Fabric => range.strip_prefix('=').unwrap_or(range),
+        Loader::Quilt => range.strip_prefix('=')?,
         Loader::Other(_) => return None,
     };
     let segments: Vec<_> = value.split('.').collect();
@@ -217,7 +218,7 @@ fn collect(
                             descriptor,
                             kind.clone(),
                             Some(id),
-                            value.as_str(),
+                            Some(value),
                             value,
                         ));
                     }
@@ -292,7 +293,7 @@ fn collect(
                         descriptor,
                         kind,
                         dependency.get("modId").and_then(Value::as_str),
-                        dependency.get("versionRange").and_then(Value::as_str),
+                        dependency.get("versionRange"),
                         dependency,
                     );
                     edge.provenance
@@ -354,7 +355,7 @@ fn quilt_edge(
         descriptor,
         kind,
         id,
-        entry.get("versions").and_then(Value::as_str),
+        entry.get("versions"),
         entry,
     ));
 }
@@ -364,7 +365,7 @@ fn edge(
     descriptor: &Descriptor,
     kind: DependencyKind,
     id: Option<&str>,
-    range: Option<&str>,
+    range: Option<&Value>,
     raw: &Value,
 ) -> Dependency {
     let source_metadata = [
@@ -380,7 +381,11 @@ fn edge(
         target_project: None,
         target_version: None,
         filename: None,
-        constraint: range.map(str::to_owned),
+        constraint: range.map(|value| {
+            value
+                .as_str()
+                .map_or_else(|| value.to_string(), str::to_owned)
+        }),
         provenance: Provenance {
             api_version: None,
             fetched_at_unix_ms: None,

@@ -1,6 +1,7 @@
 //! Bounded metadata resolution for a caller-owned revision. All observations
 //! and provider snapshots are held in memory for this operation.
 
+mod compatibility;
 mod metadata;
 #[cfg(test)]
 mod tests;
@@ -17,6 +18,10 @@ use uuid::Uuid;
 use super::{
     DependencyObservation, EvidenceSource, EvidenceStatus, ProjectIdentity, RelationContext,
     RelationKind, RelationTarget,
+    compatibility::{
+        Environment, GraphAssessment, Inputs, State, Subject,
+        versions::{Syntax, Verdict},
+    },
     evaluation::{AssessedRelationship, evaluate_for_resolution},
     graph::{
         DependencyGraph, Edge, EdgeId, EdgeRole, Issue, Limit, Node, NodeId, Problem, Selection,
@@ -35,6 +40,12 @@ use metadata::{MAX_OBSERVATIONS_PER_NODE, Metadata};
 const MAX_EXTRA_OBSERVATIONS: usize = 4_096;
 const MAX_MEMBERSHIPS: usize = 1_024;
 const MAX_OPERATIONS: usize = 2;
+
+#[derive(Clone, Copy)]
+struct VersionRequirement<'a> {
+    raw: &'a str,
+    syntax: Syntax,
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct ResolveLimits {
@@ -101,6 +112,7 @@ pub struct Resolution {
     pub loader: Loader,
     pub graph: DependencyGraph,
     pub stats: Stats,
+    pub compatibility: Option<GraphAssessment>,
 }
 
 pub struct Resolver<'a> {
@@ -135,6 +147,51 @@ impl<'a> Resolver<'a> {
         request: ResolveRequest<'_>,
         cancel: CancellationToken,
     ) -> Result<Resolution, SourceError> {
+        self.run(request, None, cancel).await
+    }
+
+    pub async fn resolve_compatible(
+        &self,
+        request: ResolveRequest<'_>,
+        inputs: &Inputs<'_>,
+        cancel: CancellationToken,
+    ) -> Result<Resolution, SourceError> {
+        self.run(request, Some(inputs), cancel).await
+    }
+
+    async fn run(
+        &self,
+        request: ResolveRequest<'_>,
+        inputs: Option<&Inputs<'_>>,
+        cancel: CancellationToken,
+    ) -> Result<Resolution, SourceError> {
+        if request.roots.is_empty() {
+            return Err(SourceError::InvalidRequest);
+        }
+        let all_roots;
+        let request = if let Some(inputs) = inputs {
+            if request.roots.len().saturating_add(inputs.installed.len()) > self.limits.nodes
+                || !compatibility::bounded_inputs(inputs)
+                || inputs.installed.iter().any(|entry| entry.file.is_none())
+            {
+                return Err(SourceError::InvalidRequest);
+            }
+            all_roots = [request.roots, inputs.installed].concat();
+            ResolveRequest {
+                roots: &all_roots,
+                ..request
+            }
+        } else {
+            request
+        };
+        let environment = inputs.map(|inputs| Environment {
+            game_version: request.game_version.clone(),
+            loader: request.loader.clone(),
+            loader_version: inputs.loader_version.clone(),
+            java_version: inputs.java_version.clone(),
+            side: inputs.side,
+        });
+        let context = inputs.zip(environment.as_ref());
         if request.roots.is_empty() || request.memberships.len() > MAX_MEMBERSHIPS {
             return Err(SourceError::InvalidRequest);
         }
@@ -146,13 +203,18 @@ impl<'a> Resolver<'a> {
                 .expect("resolver owns semaphore");
             let mut metadata = Metadata::new(&self.providers, self.limits, cancel.child_token());
             let mut preferences = BTreeMap::new();
+            let mut tried = BTreeMap::new();
             let graph = loop {
                 metadata.stats.passes += 1;
-                let mut pass = Pass::new(&request, &mut metadata, &preferences);
+                let mut pass = Pass::new(&request, &mut metadata, &preferences, context);
                 pass.build().await;
-                let next = pass.reconcile();
+                let next = if context.is_some() {
+                    pass.reconcile_compatibility(&mut tried).await
+                } else {
+                    pass.reconcile()
+                };
                 let mut graph = pass.graph;
-                if next.is_empty() {
+                if next.is_empty() || (context.is_some() && next == preferences) {
                     break graph;
                 }
                 if metadata.stats.passes == self.limits.passes
@@ -163,7 +225,11 @@ impl<'a> Resolver<'a> {
                     graph.issues.push(issue(Problem::Limit(Limit::Passes)));
                     break graph;
                 }
-                preferences.extend(next);
+                if context.is_some() {
+                    preferences = next;
+                } else {
+                    preferences.extend(next);
+                }
             };
             let mut graph = graph;
             graph.detect_cycles();
@@ -178,12 +244,27 @@ impl<'a> Resolver<'a> {
             {
                 return Err(SourceError::Cancelled);
             }
+            let compatibility = context.map(|(inputs, environment)| {
+                let mut report = super::compatibility::assess_graph(&graph, environment, inputs);
+                for (id, node) in graph.nodes.iter().enumerate() {
+                    if let Some(version) = metadata.cached_version(&node.version) {
+                        let version =
+                            compatibility::version_assessment(version, inputs, environment);
+                        report.include_version(id, version);
+                    }
+                }
+                report
+            });
+            if cancel.is_cancelled() {
+                return Err(SourceError::Cancelled);
+            }
             Ok(Resolution {
                 revision: request.revision,
                 game_version: request.game_version,
                 loader: request.loader,
                 graph,
                 stats: metadata.stats,
+                compatibility,
             })
         })
         .await
@@ -200,6 +281,8 @@ struct Pass<'a, 'r, 'p> {
     by_project: BTreeMap<ProjectIdentity, Vec<NodeId>>,
     observations: BTreeMap<&'r ProjectId, Vec<&'r DependencyObservation>>,
     identities: BTreeMap<&'r ProjectId, Option<CanonicalProjectId>>,
+    preferred_versions: BTreeSet<crate::providers::VersionId>,
+    context: Option<(&'a Inputs<'a>, &'a Environment)>,
 }
 
 fn issue(problem: Problem) -> Issue {
@@ -216,6 +299,7 @@ impl<'a, 'r, 'p> Pass<'a, 'r, 'p> {
         request: &'a ResolveRequest<'r>,
         metadata: &'a mut Metadata<'p>,
         preferences: &'a BTreeMap<ProjectIdentity, Selection>,
+        context: Option<(&'a Inputs<'a>, &'a Environment)>,
     ) -> Self {
         Self {
             request,
@@ -227,6 +311,23 @@ impl<'a, 'r, 'p> Pass<'a, 'r, 'p> {
             by_project: BTreeMap::new(),
             observations: BTreeMap::new(),
             identities: matching_identities(request.memberships),
+            preferred_versions: context
+                .into_iter()
+                .flat_map(|(inputs, environment)| {
+                    inputs.metadata.iter().filter_map(|(subject, records)| {
+                        if let Subject::File(file) = subject
+                            && super::compatibility::assess(subject.clone(), environment, records)
+                                .state
+                                == State::CompatibleMetadata
+                        {
+                            Some(file.version.clone())
+                        } else {
+                            None
+                        }
+                    })
+                })
+                .collect(),
+            context,
         }
     }
 
@@ -357,7 +458,7 @@ impl<'a, 'r, 'p> Pass<'a, 'r, 'p> {
         &mut self,
         selection: &Selection,
         filename: Option<&str>,
-        constraint: Option<&str>,
+        constraint: Option<VersionRequirement<'_>>,
     ) -> Result<Node, Problem> {
         if selection.project.0.source() != selection.version.0.source()
             || selection
@@ -371,15 +472,24 @@ impl<'a, 'r, 'p> Pass<'a, 'r, 'p> {
         if details.version.project != selection.project {
             return Err(Problem::AmbiguousIdentity);
         }
-        self.check_version(&details.version)?;
-        if let Some(exact) = constraint
-            && details.version.version_number.as_deref() != Some(exact)
-        {
-            return Err(Problem::MissingVersion);
+        if self.context.is_some() {
+            self.check_version_compatibility(&details.version)?;
+        } else {
+            self.check_version(&details.version)?;
         }
-        let file = choose_file(&details.files, selection.file.as_ref(), filename)?;
+        self.check_constraint(&details.version, constraint)?;
+        let file = if self.context.is_some() {
+            self.choose_compatible_file(&details.files, selection.file.as_ref(), filename)?
+        } else {
+            choose_file(&details.files, selection.file.as_ref(), filename)?
+        };
         if !matches!(file.download, DownloadAccess::Direct { .. })
             && selection.project.0.source() != Source::Local
+            && !self.context.is_some_and(|(inputs, _)| {
+                inputs.installed.iter().any(|entry| {
+                    entry.project == selection.project && entry.file.as_ref() == Some(&file.id)
+                })
+            })
         {
             return Err(Problem::FileUnavailable);
         }
@@ -412,7 +522,14 @@ impl<'a, 'r, 'p> Pass<'a, 'r, 'p> {
                 Some(Artifact::Version(version)) => version == &node.version,
                 Some(Artifact::File(file)) => file == &node.file,
             };
-            in_scope && applies(&observation.context, self.request)
+            in_scope
+                && applies(&observation.context, self.request)
+                && self.context.is_none_or(|(_, environment)| {
+                    observation.context.sides.as_ref().is_none_or(|sides| {
+                        sides.is_empty()
+                            || environment.side.is_none_or(|side| sides.contains(&side))
+                    })
+                })
         };
         observations.retain(applicable);
         if let Some(extras) = self.observations.get(&node.project) {
@@ -431,8 +548,25 @@ impl<'a, 'r, 'p> Pass<'a, 'r, 'p> {
     }
 
     async fn add_edge(&mut self, from: NodeId, relationship: AssessedRelationship) {
-        let role = role(&relationship);
+        let mut role = role(&relationship);
+        let side_unknown = self.context.is_some_and(|(_, environment)| {
+            relationship.context.sides.as_ref().is_some_and(|sides| {
+                sides.is_empty() || (sides.len() == 1 && environment.side.is_none())
+            })
+        });
+        if side_unknown && matches!(role, EdgeRole::Required | EdgeRole::Incompatible) {
+            role = EdgeRole::Uncertain;
+        }
         let id = self.graph.edges.len();
+        if self.check_runtime_dependency(from, id, &relationship, side_unknown) {
+            self.graph.edges.push(Edge {
+                from,
+                to: None,
+                role: EdgeRole::Runtime,
+                relationship,
+            });
+            return;
+        }
         let depth = self.graph.nodes[from].depth + 1;
         let bound = match role {
             EdgeRole::Required => self
@@ -440,17 +574,17 @@ impl<'a, 'r, 'p> Pass<'a, 'r, 'p> {
                 .await
                 .and_then(|node| self.insert(node, depth, Some(id)))
                 .map(Some),
-            EdgeRole::Uncertain => Err(
-                if relationship.kind_status == EvidenceStatus::Contradictory {
-                    Problem::ConflictingEvidence
-                } else if matches!(relationship.kind, RelationKind::Unknown(_)) {
-                    Problem::UnknownRelationKind
-                } else if relationship.identity_reason.as_deref() == Some("ambiguous_title") {
-                    Problem::AmbiguousIdentity
-                } else {
-                    Problem::UnresolvedTarget
-                },
-            ),
+            EdgeRole::Uncertain => Err(if side_unknown {
+                Problem::UnknownDependencySide
+            } else if relationship.kind_status == EvidenceStatus::Contradictory {
+                Problem::ConflictingEvidence
+            } else if matches!(relationship.kind, RelationKind::Unknown(_)) {
+                Problem::UnknownRelationKind
+            } else if relationship.identity_reason.as_deref() == Some("ambiguous_title") {
+                Problem::AmbiguousIdentity
+            } else {
+                Problem::UnresolvedTarget
+            }),
             _ => Ok(None),
         };
         let to = bound.unwrap_or_else(|problem| {
@@ -471,8 +605,13 @@ impl<'a, 'r, 'p> Pass<'a, 'r, 'p> {
 
     async fn resolve_target(&mut self, row: &AssessedRelationship) -> Result<Node, Problem> {
         let target = &row.target;
-        let constraint = exact_constraint(&row.context)?;
+        let constraint = self.constraint(&row.context)?;
         let filename = target.filename.as_deref();
+        if self.context.is_some()
+            && let Some(candidate) = self.pinned_target(target, constraint).await?
+        {
+            return Ok(candidate);
+        }
         if let Some(artifact) = &target.artifact {
             let (version, file) = match artifact {
                 Artifact::Version(version) => (version, None),
@@ -509,12 +648,43 @@ impl<'a, 'r, 'p> Pass<'a, 'r, 'p> {
         }
         let versions = self.metadata.versions(project).await?;
         let mut failure = Problem::MissingVersion;
-        for version in versions.iter() {
-            if constraint.is_some_and(|exact| version.version_number.as_deref() != Some(exact)) {
-                continue;
+        let candidates = if self.context.is_some() {
+            let (mut verified, other): (Vec<_>, Vec<_>) = versions
+                .iter()
+                .partition(|v| self.preferred_versions.contains(&v.id));
+            verified.extend(other);
+            verified
+        } else {
+            versions.iter().collect()
+        };
+        let mut fallback = None;
+        for version in candidates {
+            if fallback.is_some() && !self.preferred_versions.contains(&version.id) {
+                break;
             }
-            if let Err(problem) = self.check_version(version) {
-                if failure == Problem::MissingVersion {
+            let preliminary = self.check_constraint(version, constraint).and_then(|()| {
+                if self.context.is_some() {
+                    self.check_version_compatibility(version)
+                } else {
+                    self.check_version(version)
+                }
+            });
+            if let Err(problem) = preliminary {
+                if failure == Problem::MissingVersion
+                    || matches!(
+                        (&failure, &problem),
+                        (
+                            Problem::VersionConstraint {
+                                verdict: Verdict::Mismatch,
+                                ..
+                            },
+                            Problem::VersionConstraint {
+                                verdict: Verdict::Unsupported | Verdict::MissingVersion,
+                                ..
+                            }
+                        )
+                    )
+                {
                     failure = problem;
                 }
                 continue;
@@ -528,29 +698,45 @@ impl<'a, 'r, 'p> Pass<'a, 'r, 'p> {
                 .resolve_selection(&selection, filename, constraint)
                 .await
             {
+                Ok(node)
+                    if self.preferred_versions.contains(&version.id)
+                        && self.file_assessment(&node.file).state != State::CompatibleMetadata =>
+                {
+                    fallback.get_or_insert(node);
+                }
                 Err(problem @ (Problem::MissingFile | Problem::FileUnavailable)) => {
                     if !matches!(failure, Problem::MissingFile | Problem::FileUnavailable) {
+                        failure = problem;
+                    }
+                }
+                Err(
+                    problem @ (Problem::ArtifactCompatibility(_)
+                    | Problem::VersionConstraint { .. }),
+                ) if self.context.is_some() => {
+                    if failure == Problem::MissingVersion
+                        || matches!(failure, Problem::VersionConstraint { .. })
+                    {
                         failure = problem;
                     }
                 }
                 result => return result,
             }
         }
-        Err(failure)
+        fallback.ok_or(failure)
     }
 
     async fn reusable_target(
         &mut self,
         project: &ProjectId,
         target: &RelationTarget,
-        constraint: Option<&str>,
+        constraint: Option<VersionRequirement<'_>>,
     ) -> Result<Option<Node>, Problem> {
         let identity = self.identity(project)?;
-        if let Some(preferred) = self.preferences.get(&identity) {
-            let candidate = self.resolve_selection(preferred, None, None).await?;
-            if self.matches(&candidate, target, constraint)? {
-                return Ok(Some(candidate));
-            }
+        if let Some(preferred) = self.preferences.get(&identity)
+            && let Ok(candidate) = self.resolve_selection(preferred, None, None).await
+            && self.matches(&candidate, target, constraint)?
+        {
+            return Ok(Some(candidate));
         }
         for &id in self.target_nodes(target)? {
             let node = &self.graph.nodes[id];
@@ -582,7 +768,7 @@ impl<'a, 'r, 'p> Pass<'a, 'r, 'p> {
         &self,
         node: &Node,
         target: &RelationTarget,
-        constraint: Option<&str>,
+        constraint: Option<VersionRequirement<'_>>,
     ) -> Result<bool, Problem> {
         if let Some(project) = &target.project {
             let exact =
@@ -607,7 +793,8 @@ impl<'a, 'r, 'p> Pass<'a, 'r, 'p> {
                 .filename
                 .as_ref()
                 .is_none_or(|filename| node.filename == *filename)
-            && constraint.is_none_or(|exact| node.version_number.as_deref() == Some(exact)))
+            && self.constraint_verdict(constraint, node.version_number.as_deref())
+                == Verdict::Match)
     }
 
     fn target_nodes(&self, target: &RelationTarget) -> Result<&[NodeId], Problem> {
@@ -634,13 +821,17 @@ impl<'a, 'r, 'p> Pass<'a, 'r, 'p> {
     }
 
     fn bind_non_required(&mut self) {
+        if self.context.is_some() {
+            self.bind_compatibility_edges();
+            return;
+        }
         for id in 0..self.graph.edges.len() {
             let edge = &self.graph.edges[id];
             if !matches!(edge.role, EdgeRole::Incompatible | EdgeRole::Advisory) {
                 continue;
             }
             let row = &edge.relationship;
-            let constraint = exact_constraint(&row.context);
+            let constraint = self.constraint(&row.context);
             if self.metadata.cancel.is_cancelled() {
                 return;
             }
@@ -740,7 +931,7 @@ impl<'a, 'r, 'p> Pass<'a, 'r, 'p> {
                 continue;
             };
             let row = &edge.relationship;
-            let Ok(constraint) = exact_constraint(&row.context) else {
+            let Ok(constraint) = self.constraint(&row.context) else {
                 continue;
             };
             for &id in self.target_nodes(&row.target).unwrap_or_default() {
@@ -771,7 +962,7 @@ impl<'a, 'r, 'p> Pass<'a, 'r, 'p> {
                         && root.file.as_ref().is_none_or(|file| *file == node.file)
                 }) && edges.iter().all(|edge| {
                     let row = &self.graph.edges[*edge].relationship;
-                    exact_constraint(&row.context).is_ok_and(|constraint| {
+                    self.constraint(&row.context).is_ok_and(|constraint| {
                         self.matches(node, &row.target, constraint) == Ok(true)
                     })
                 })

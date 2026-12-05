@@ -81,7 +81,10 @@ fn mismatched_filename_uses_fabric_metadata_and_hashes() {
             .await
             .unwrap();
         assert_eq!(dependencies.len(), 2);
-        assert_eq!(dependencies[1].constraint, None);
+        assert_eq!(
+            dependencies[1].constraint.as_deref(),
+            Some(r#"[">=1","<=3"]"#)
+        );
         assert!(dependencies[1].target_project.is_none());
         let file = provider
             .files(version.id.clone(), cancel.clone())
@@ -120,6 +123,65 @@ fn mismatched_filename_uses_fabric_metadata_and_hashes() {
         assert_eq!(
             std::fs::read(dir.path().join("unrelated-1.10.zip")).unwrap(),
             original
+        );
+    });
+}
+
+#[test]
+fn local_archive_runtime_constraints_reach_resolver_in_native_syntax() {
+    use crate::dependencies::{
+        compatibility::{Field, Inputs, Side, State, versions::Verdict},
+        graph::{EdgeRole, Problem, Selection},
+        resolver::{ResolveRequest, Resolver},
+    };
+
+    run(async {
+        let dir = tempfile::tempdir().unwrap();
+        zip(&dir.path().join("runtime.jar"), &[("fabric.mod.json",
+            br#"{"schemaVersion":1,"id":"runtime","version":"2.0","depends":{"minecraft":[">=1.20 <1.21","1.21.1"],"java":">=21","fabricloader":">=0.16"}}"#)]);
+        let provider = index(&dir, &["runtime.jar"]).await.unwrap();
+        let item = &provider.items[0];
+        let roots = [Selection {
+            project: item.project.id.clone(),
+            version: item.version.id.clone(),
+            file: Some(item.file.id.clone()),
+        }];
+        let resolver =
+            Resolver::new([&provider as &dyn ContentProvider], Default::default()).unwrap();
+        let result = resolver
+            .resolve_compatible(
+                ResolveRequest {
+                    revision: uuid::Uuid::nil(),
+                    roots: &roots,
+                    game_version: GameVersion(external("1.20.1".into()).unwrap()),
+                    loader: Loader::Fabric,
+                    memberships: &[],
+                    observations: &[],
+                },
+                &Inputs {
+                    side: Some(Side::Client),
+                    java_version: Some("17".into()),
+                    loader_version: Some("0.16.3".into()),
+                    ..Default::default()
+                },
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        let report = result.compatibility.unwrap();
+        assert_eq!(report.state, State::Incompatible);
+        assert_eq!(result.graph.edges.len(), 3);
+        assert!(
+            result
+                .graph
+                .edges
+                .iter()
+                .all(|edge| edge.role == EdgeRole::Runtime)
+        );
+        assert!(
+            matches!(report.findings.as_slice(), [finding] if matches!(&finding.issue.problem,
+            Problem::RuntimeConstraint { field: Field::Java, verdict: Verdict::Mismatch, actual, .. }
+                if actual.as_deref() == Some("17")))
         );
     });
 }

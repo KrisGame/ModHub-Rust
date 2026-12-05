@@ -149,6 +149,14 @@ impl<'a> Metadata<'a> {
         result
     }
 
+    pub fn cached_version(&self, version: &VersionId) -> Option<&Version> {
+        self.details
+            .get(version)?
+            .as_ref()
+            .ok()
+            .map(|details| &details.version)
+    }
+
     fn validate_details(
         &mut self,
         details: &mut VersionDetails,

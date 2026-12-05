@@ -537,7 +537,7 @@ async fn project_versions(
                         .as_ref()
                         .filter(|loaders| loaders.len() <= 8)
                         .cloned(),
-                    version_constraint: None,
+                    ..RelationContext::default()
                 },
             );
             versions.push(ProjectVersion {

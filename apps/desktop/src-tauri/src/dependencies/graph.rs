@@ -29,6 +29,7 @@ pub struct Node {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EdgeRole {
     Required,
+    Runtime,
     Incompatible,
     Advisory,
     Inferred,
@@ -69,6 +70,35 @@ pub enum Problem {
     LoaderMismatch,
     UnknownCompatibility,
     UnsupportedConstraint,
+    UnknownDependencySide,
+    RuntimeConstraint {
+        subject: super::compatibility::Subject,
+        field: super::compatibility::Field,
+        expected: String,
+        actual: Option<String>,
+        verdict: super::compatibility::versions::Verdict,
+    },
+    PinnedConflict {
+        selection: Selection,
+    },
+    ArtifactCompatibility(Box<super::compatibility::Assessment>),
+    VersionConstraint {
+        subject: super::compatibility::Subject,
+        expected: String,
+        actual: Option<String>,
+        verdict: super::compatibility::versions::Verdict,
+    },
+    OptionalConstraint {
+        target: NodeId,
+        expected: String,
+        actual: Option<String>,
+        verdict: super::compatibility::versions::Verdict,
+    },
+    DuplicateModId {
+        mod_id: String,
+        nodes: Vec<NodeId>,
+        confirmed: bool,
+    },
     ConflictingEvidence,
     VersionConflict {
         nodes: Vec<NodeId>,
