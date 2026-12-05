@@ -311,6 +311,16 @@ pub trait ContentProvider: Send + Sync {
         page: PageRequest,
         cancel: CancellationToken,
     ) -> ProviderFuture<'_, Page<Version>>;
+    /// One source-scoped snapshot of a version and its contents.
+    fn version_details<'a>(
+        &'a self,
+        _id: VersionId,
+        _scope: &'a mut VersionReadScope,
+        _cancel: CancellationToken,
+    ) -> ProviderFuture<'a, VersionDetails> {
+        Box::pin(async { Err(SourceError::Unsupported(Operation::Versions)) })
+    }
+
     fn files(&self, id: VersionId, cancel: CancellationToken) -> ProviderFuture<'_, Vec<File>>;
     fn dependencies(
         &self,
@@ -330,6 +340,37 @@ pub trait ContentProvider: Send + Sync {
         cancel: CancellationToken,
     ) -> ProviderFuture<'_, Page<Project>>;
     fn download_metadata(&self, id: FileId, cancel: CancellationToken) -> ProviderFuture<'_, File>;
+}
+
+/// Temporary access policy reads shared by version snapshots in one operation.
+#[derive(Default)]
+pub struct VersionReadScope {
+    curseforge_policies:
+        std::collections::BTreeMap<NonZeroU32, Result<curseforge::ProjectFilePolicy, SourceError>>,
+    policy_requests: usize,
+    policy_budget: Option<usize>,
+    policy_budget_exhausted: bool,
+}
+
+impl VersionReadScope {
+    pub(crate) fn limit_policy_requests(&mut self, remaining: usize) {
+        self.policy_budget = Some(remaining);
+        self.policy_budget_exhausted = false;
+    }
+
+    pub(crate) fn policy_budget_exhausted(&self) -> bool {
+        self.policy_budget_exhausted
+    }
+
+    pub fn policy_requests(&self) -> usize {
+        self.policy_requests
+    }
+}
+
+pub struct VersionDetails {
+    pub version: Version,
+    pub files: Vec<File>,
+    pub dependencies: Vec<Dependency>,
 }
 
 #[derive(Deserialize, serde::Serialize)]

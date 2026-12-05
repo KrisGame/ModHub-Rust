@@ -9,6 +9,8 @@ use serde::de::DeserializeOwned;
 use super::*;
 
 mod dto;
+
+pub(super) use dto::ProjectFilePolicy;
 #[cfg(test)]
 mod tests;
 
@@ -391,6 +393,39 @@ impl ContentProvider for CurseForgeProvider {
                 }
                 file.version()
             })
+        })
+    }
+
+    fn version_details<'a>(
+        &'a self,
+        id: VersionId,
+        scope: &'a mut VersionReadScope,
+        cancel: CancellationToken,
+    ) -> ProviderFuture<'a, VersionDetails> {
+        Box::pin(async move {
+            let file = self.file_dto(id, &cancel).await?;
+            let project_id = file.mod_id;
+            if let std::collections::btree_map::Entry::Vacant(entry) =
+                scope.curseforge_policies.entry(project_id)
+            {
+                if let Some(remaining) = &mut scope.policy_budget {
+                    if *remaining == 0 {
+                        scope.policy_budget_exhausted = true;
+                        return Err(SourceError::LocalLimitExceeded);
+                    }
+                    *remaining -= 1;
+                }
+                scope.policy_requests += 1;
+                entry.insert(
+                    self.project_dto(project_id, &cancel)
+                        .await
+                        .map(|project| project.file_policy()),
+                );
+            }
+            let policy = scope.curseforge_policies[&project_id]
+                .as_ref()
+                .map_err(Clone::clone)?;
+            file.details(policy)
         })
     }
 

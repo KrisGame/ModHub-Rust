@@ -109,7 +109,7 @@ pub enum ReleaseChannel {
 
 /// Public source fields selected by the adapter. Keep raw source vocabulary and
 /// IDs here when normalization loses detail. Exclude credentials and private URLs.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct Provenance {
     pub api_version: Option<String>,
     pub fetched_at_unix_ms: Option<u64>,

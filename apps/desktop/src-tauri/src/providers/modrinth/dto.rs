@@ -325,12 +325,27 @@ impl VersionDto {
         })
     }
 
-    pub(super) fn files(self) -> Result<Vec<File>, SourceError> {
-        let version = VersionId(entity_id(self.id)?);
-        let project_id = entity_id(self.project_id)?;
+    pub(super) fn details(mut self) -> Result<VersionDetails, SourceError> {
+        let files = self.take_files()?;
+        let dependencies = self.take_dependencies()?;
+        Ok(VersionDetails {
+            version: self.normalize()?,
+            files,
+            dependencies,
+        })
+    }
+
+    pub(super) fn files(mut self) -> Result<Vec<File>, SourceError> {
+        self.take_files()
+    }
+
+    fn take_files(&mut self) -> Result<Vec<File>, SourceError> {
+        let version = VersionId(entity_id(self.id.clone())?);
+        let project_id = entity_id(self.project_id.clone())?;
         let status = self.metadata.get("status").and_then(Value::as_str);
         let mut names = HashSet::new();
         self.files
+            .take()
             .ok_or(SourceError::InvalidResponse)?
             .into_iter()
             .map(|dto| {
@@ -343,9 +358,14 @@ impl VersionDto {
             .collect()
     }
 
-    pub(super) fn dependencies(self) -> Result<Vec<Dependency>, SourceError> {
-        let origin = VersionId(entity_id(self.id)?);
+    pub(super) fn dependencies(mut self) -> Result<Vec<Dependency>, SourceError> {
+        self.take_dependencies()
+    }
+
+    fn take_dependencies(&mut self) -> Result<Vec<Dependency>, SourceError> {
+        let origin = VersionId(entity_id(self.id.clone())?);
         self.dependencies
+            .take()
             .ok_or(SourceError::InvalidResponse)?
             .into_iter()
             .map(|dto| dto.normalize(origin.clone()))

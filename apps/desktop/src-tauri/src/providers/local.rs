@@ -328,6 +328,27 @@ impl ContentProvider for LocalProvider {
         })
     }
 
+    fn version_details<'a>(
+        &'a self,
+        id: VersionId,
+        _scope: &'a mut VersionReadScope,
+        cancel: CancellationToken,
+    ) -> ProviderFuture<'a, VersionDetails> {
+        Box::pin(async move {
+            find(
+                self.items
+                    .iter()
+                    .find(|item| item.version.id == id)
+                    .map(|item| VersionDetails {
+                        version: item.version.clone(),
+                        files: vec![item.file.clone()],
+                        dependencies: item.dependencies.clone(),
+                    }),
+                &cancel,
+            )
+        })
+    }
+
     fn files(&self, id: VersionId, cancel: CancellationToken) -> ProviderFuture<'_, Vec<File>> {
         Box::pin(async move {
             find(

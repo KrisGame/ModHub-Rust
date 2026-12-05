@@ -3,6 +3,8 @@
 
 pub mod discovery;
 pub mod evaluation;
+pub mod graph;
+pub mod resolver;
 
 use crate::{
     matching::{Artifact, CanonicalProjectId, catalog::Membership},
@@ -28,7 +30,7 @@ pub struct RelationTarget {
     pub declared_mod_id: Option<String>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum ProjectIdentity {
     Source(ProjectId),
     Canonical(CanonicalProjectId),
@@ -88,7 +90,7 @@ pub enum EvidenceSource {
     UserConfirmation,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EvidenceStatus {
     Declared,
@@ -104,6 +106,17 @@ pub struct RelationContext {
     pub loaders: Option<Vec<Loader>>,
     /// Source expression. Its syntax is specific to the source or loader.
     pub version_constraint: Option<String>,
+}
+
+/// A literal equality is the only expression shared across provider dialects
+/// by the basic resolver. All other syntax remains available as raw evidence.
+fn literal_version_constraint(raw: &str) -> Option<&str> {
+    raw.trim().strip_prefix('=').map(str::trim).filter(|value| {
+        !value.is_empty()
+            && value
+                .bytes()
+                .all(|ch| ch.is_ascii_alphanumeric() || b"._+-".contains(&ch))
+    })
 }
 
 #[derive(Clone, Debug, PartialEq)]

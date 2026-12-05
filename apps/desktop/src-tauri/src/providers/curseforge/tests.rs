@@ -429,3 +429,47 @@ fn full_description_and_changelog_use_distinct_scoped_endpoints() {
         assert!(traffic[1].starts_with("GET /v1/mods/100/files/42/changelog "));
     });
 }
+#[test]
+fn version_snapshots_share_policy_only_in_the_current_scope() {
+    run(async {
+        let second = FILE.replace("\"id\": 880", "\"id\": 881");
+        let (adapter, traffic) = provider(
+            vec![
+                get(&format!("[{FILE}]")),
+                get(PROJECT),
+                get(&format!("[{second}]")),
+                get(&format!("[{FILE}]")),
+            ],
+            Duration::from_secs(2),
+        );
+        let cancel = CancellationToken::new();
+        let mut scope = VersionReadScope::default();
+        for number in [880, 881] {
+            let details = adapter
+                .version_details(VersionId(id(number)), &mut scope, cancel.child_token())
+                .await
+                .unwrap();
+            assert_eq!(details.version.id, VersionId(id(number)));
+            assert_eq!(
+                details.dependencies[0].origin_file.as_ref(),
+                Some(&details.files[0].id)
+            );
+            assert!(matches!(
+                details.files[0].download,
+                DownloadAccess::Direct { .. }
+            ));
+        }
+        assert_eq!(scope.policy_requests(), 1);
+        let mut next = VersionReadScope::default();
+        next.limit_policy_requests(0);
+        assert!(matches!(
+            adapter
+                .version_details(VersionId(id(880)), &mut next, cancel)
+                .await,
+            Err(SourceError::LocalLimitExceeded),
+        ));
+        assert!(next.policy_budget_exhausted());
+        assert_eq!(next.policy_requests(), 0);
+        assert_eq!(traffic.lock().unwrap().len(), 4);
+    });
+}

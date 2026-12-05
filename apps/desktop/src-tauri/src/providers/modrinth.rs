@@ -301,6 +301,15 @@ impl ContentProvider for ModrinthProvider {
         })
     }
 
+    fn version_details<'a>(
+        &'a self,
+        id: VersionId,
+        _scope: &'a mut VersionReadScope,
+        cancel: CancellationToken,
+    ) -> ProviderFuture<'a, VersionDetails> {
+        Box::pin(async move { self.version(&id, &cancel).await?.details() })
+    }
+
     fn files(&self, id: VersionId, cancel: CancellationToken) -> ProviderFuture<'_, Vec<File>> {
         Box::pin(async move { self.version(&id, &cancel).await?.files() })
     }

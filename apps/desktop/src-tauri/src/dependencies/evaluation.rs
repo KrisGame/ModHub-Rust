@@ -182,6 +182,19 @@ fn evidence_reference(observation: &DependencyObservation) -> EvidenceReference 
 /// conflict between structured reports invalidates the type while both reports
 /// still establish that the target is related. Raw ranges are never compared.
 pub fn evaluate(observations: &[DependencyObservation]) -> Vec<AssessedRelationship> {
+    assess(observations, false)
+}
+
+pub(super) fn evaluate_for_resolution(
+    observations: &[DependencyObservation],
+) -> Vec<AssessedRelationship> {
+    assess(observations, true)
+}
+
+fn assess(
+    observations: &[DependencyObservation],
+    defer_incompatibility: bool,
+) -> Vec<AssessedRelationship> {
     let mut assessed: Vec<AssessedRelationship> = Vec::new();
     for observation in observations {
         let label = metadata(observation, "label");
@@ -198,6 +211,14 @@ pub fn evaluate(observations: &[DependencyObservation]) -> Vec<AssessedRelations
                 && context_overlaps(&observation.context.loaders, &other.context.loaders)
                 && same_target(&observation.target, &other.target)
                 && kinds_conflict(&observation.kind, &other.kind)
+                && !(defer_incompatibility && matches!(
+                    (observation.context.version_constraint.as_deref().and_then(literal_version_constraint),
+                     other.context.version_constraint.as_deref().and_then(literal_version_constraint)),
+                    (Some(left), Some(right)) if left != right
+                ))
+                && !(defer_incompatibility
+                    && (observation.kind == RelationKind::Incompatible
+                        || other.kind == RelationKind::Incompatible))
         }) {
             if declaration(observation) && declaration(other) {
                 kind_status = EvidenceStatus::Contradictory;
@@ -278,6 +299,8 @@ pub fn evaluate(observations: &[DependencyObservation]) -> Vec<AssessedRelations
             a.reason,
             &a.context,
             &a.identity_reason,
+            a.existence,
+            a.kind_status,
         )
             .cmp(&(
                 &b.origin,
@@ -287,6 +310,8 @@ pub fn evaluate(observations: &[DependencyObservation]) -> Vec<AssessedRelations
                 b.reason,
                 &b.context,
                 &b.identity_reason,
+                b.existence,
+                b.kind_status,
             ))
     });
     assessed

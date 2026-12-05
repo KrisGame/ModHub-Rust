@@ -11,7 +11,7 @@ pub mod evaluation;
 pub mod storage;
 
 /// Assigned independently of project labels and reused across revisions.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(try_from = "Uuid", into = "Uuid")]
 pub struct CanonicalProjectId(Uuid);
 

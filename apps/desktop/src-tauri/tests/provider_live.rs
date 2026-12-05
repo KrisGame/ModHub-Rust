@@ -263,3 +263,163 @@ fn modrinth_dependency_evidence_live() -> Result<(), SourceError> {
         Ok(())
     })
 }
+#[test]
+#[ignore = "explicit authorization for bounded Modrinth resolver requests"]
+fn modrinth_dependency_graph_live() -> Result<(), SourceError> {
+    use modhub::{
+        dependencies::{
+            discovery::DiscoveryCatalog,
+            graph::{EdgeRole, Selection},
+            resolver::{ResolveLimits, ResolveRequest, Resolver},
+        },
+        providers::{GameVersion, Loader, ProjectId, SourceId, VersionId, VersionReadScope},
+    };
+
+    tauri::async_runtime::block_on(async {
+        let provider = ModrinthProvider::new()?;
+        let token = CancellationToken::new();
+        let id = |value: &str| SourceId::Modrinth(value.to_owned().try_into().unwrap());
+        let limits = ResolveLimits {
+            requests: 20,
+            depth: 6,
+            nodes: 24,
+            ..Default::default()
+        };
+        let resolver = Resolver::new([&provider as &dyn ContentProvider], limits)?;
+        let cat = ProjectId(id("MehxyiU4"));
+        let cat_version = VersionId(id("w3EpQ8Oq"));
+        let details = provider
+            .version_details(
+                cat_version.clone(),
+                &mut VersionReadScope::default(),
+                token.child_token(),
+            )
+            .await?;
+        let subject = provider.project(cat.clone(), token.child_token()).await?;
+        let mut catalog = DiscoveryCatalog::default();
+        for key in ["5sy6g3kz", "46KJle7n"] {
+            catalog.observe(
+                &provider
+                    .project(ProjectId(id(key)), token.child_token())
+                    .await?,
+            );
+        }
+        let description = subject
+            .provenance
+            .source_metadata
+            .get("body")
+            .and_then(serde_json::Value::as_str)
+            .ok_or(SourceError::InvalidResponse)?;
+        let observations =
+            catalog.discover(&cat, description, subject.provenance.fetched_at_unix_ms);
+        let game_version = details
+            .version
+            .game_versions
+            .unwrap_or_default()
+            .into_iter()
+            .next()
+            .ok_or(SourceError::InvalidResponse)?;
+        let loader = details
+            .version
+            .loaders
+            .unwrap_or_default()
+            .into_iter()
+            .next()
+            .ok_or(SourceError::InvalidResponse)?;
+        let root = Selection {
+            project: cat,
+            version: cat_version,
+            file: None,
+        };
+        let report = resolver
+            .resolve(
+                ResolveRequest {
+                    revision: uuid::Uuid::new_v4(),
+                    roots: &[root],
+                    game_version: game_version.clone(),
+                    loader: loader.clone(),
+                    memberships: &[],
+                    observations: &observations,
+                },
+                token.child_token(),
+            )
+            .await?;
+        println!(
+            "Cataclysmic Combat ({game_version:?}, {loader:?}): nodes={} edges={} complete={} stats={:?} issues={:?}",
+            report.graph.nodes.len(),
+            report.graph.edges.len(),
+            report.graph.is_complete(),
+            report.stats,
+            report.graph.issues
+        );
+        assert!(
+            report
+                .graph
+                .edges
+                .iter()
+                .any(|edge| edge.role == EdgeRole::Required)
+        );
+        assert!(
+            report
+                .graph
+                .edges
+                .iter()
+                .any(|edge| edge.role == EdgeRole::Inferred)
+        );
+        assert!(
+            report
+                .graph
+                .edges
+                .iter()
+                .filter(|edge| edge.role == EdgeRole::Inferred)
+                .all(|edge| edge.to.is_none())
+        );
+
+        let game_version = GameVersion("1.20.1".to_owned().try_into().unwrap());
+        let loader = Loader::Fabric;
+        let root = Selection {
+            project: ProjectId(id("NkGaQMDA")),
+            version: VersionId(id("sN5qsxEU")),
+            file: None,
+        };
+        let report = resolver
+            .resolve(
+                ResolveRequest {
+                    revision: uuid::Uuid::new_v4(),
+                    roots: std::slice::from_ref(&root),
+                    game_version,
+                    loader,
+                    memberships: &[],
+                    observations: &[],
+                },
+                token.child_token(),
+            )
+            .await?;
+        println!(
+            "Wizards (RPG Series) {:?} (1.20.1 Fabric): nodes={} edges={} complete={} stats={:?} issues={:?}",
+            root.version,
+            report.graph.nodes.len(),
+            report.graph.edges.len(),
+            report.graph.is_complete(),
+            report.stats,
+            report.graph.issues
+        );
+        let transitive = report
+            .graph
+            .nodes
+            .iter()
+            .enumerate()
+            .find(|(_, node)| node.depth >= 2)
+            .map(|(id, _)| id)
+            .expect("an observed transitive dependency");
+        let path = report.graph.path_to(transitive).unwrap();
+        assert!(path.len() >= 2);
+        println!(
+            "Transitive path: {:?}",
+            path.into_iter()
+                .map(|edge| { &report.graph.nodes[report.graph.edges[edge].to.unwrap()].project })
+                .collect::<Vec<_>>()
+        );
+        Ok(())
+    })
+}

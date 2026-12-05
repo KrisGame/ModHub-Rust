@@ -329,6 +329,15 @@ impl ProjectDto {
         })
     }
 
+    pub(super) fn file_policy(&self) -> ProjectFilePolicy {
+        ProjectFilePolicy {
+            id: self.id,
+            official_url: self.official_url(),
+            is_available: self.is_available,
+            allow_mod_distribution: self.allow_mod_distribution,
+        }
+    }
+
     fn official_url(&self) -> Option<String> {
         self.links
             .as_ref()?
@@ -338,7 +347,7 @@ impl ProjectDto {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct FileDto {
     pub(super) id: NonZeroU32,
@@ -359,24 +368,31 @@ pub(super) struct FileDto {
     metadata: Metadata,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SortableGameVersion {
     game_version: String,
     game_version_name: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct HashDto {
     value: String,
     algo: u32,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct DependencyDto {
     mod_id: NonZeroU32,
     relation_type: u32,
+}
+
+pub(crate) struct ProjectFilePolicy {
+    id: NonZeroU32,
+    official_url: Option<String>,
+    is_available: Option<bool>,
+    allow_mod_distribution: Option<bool>,
 }
 
 impl FileDto {
@@ -473,11 +489,15 @@ impl FileDto {
     }
 
     pub(super) fn normalize(self, project: &ProjectDto) -> Result<File, SourceError> {
+        self.normalize_with_policy(&project.file_policy())
+    }
+
+    fn normalize_with_policy(self, project: &ProjectFilePolicy) -> Result<File, SourceError> {
         self.validate()?;
         if self.mod_id != project.id {
             return Err(SourceError::InvalidResponse);
         }
-        let official_url = project.official_url();
+        let official_url = project.official_url.clone();
         let mut metadata = select(
             self.metadata.clone(),
             &[
@@ -577,10 +597,27 @@ impl FileDto {
         })
     }
 
-    pub(super) fn dependencies(self) -> Result<Vec<Dependency>, SourceError> {
+    pub(super) fn details(
+        mut self,
+        project: &ProjectFilePolicy,
+    ) -> Result<VersionDetails, SourceError> {
+        let dependencies = self.take_dependencies()?;
+        Ok(VersionDetails {
+            version: self.clone().version()?,
+            files: vec![self.normalize_with_policy(project)?],
+            dependencies,
+        })
+    }
+
+    pub(super) fn dependencies(mut self) -> Result<Vec<Dependency>, SourceError> {
+        self.take_dependencies()
+    }
+
+    fn take_dependencies(&mut self) -> Result<Vec<Dependency>, SourceError> {
         self.validate()?;
         let file = self.file_id()?;
         self.dependencies
+            .take()
             .ok_or(SourceError::InvalidResponse)?
             .into_iter()
             .map(|dependency| {

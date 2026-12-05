@@ -30,6 +30,10 @@ pub struct Membership {
 }
 
 impl Membership {
+    pub(crate) fn projects(&self) -> impl Iterator<Item = &ProjectId> {
+        self.projects.iter()
+    }
+
     /// Resolve only members of this confirmed search-scoped group.
     pub fn canonical_for(&self, project: &ProjectId) -> Option<CanonicalProjectId> {
         self.projects.contains(project).then_some(self.canonical_id)
