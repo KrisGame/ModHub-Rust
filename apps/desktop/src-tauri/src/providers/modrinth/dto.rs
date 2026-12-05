@@ -442,6 +442,7 @@ impl DependencyDto {
     fn normalize(self, origin: VersionId) -> Result<Dependency, SourceError> {
         Ok(Dependency {
             origin,
+            origin_file: None,
             filename: self.file_name,
             target_project: self.project_id.map(entity_id).transpose()?.map(ProjectId),
             target_version: self.version_id.map(entity_id).transpose()?.map(VersionId),

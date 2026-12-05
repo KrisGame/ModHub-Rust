@@ -88,6 +88,11 @@ fn mismatched_filename_uses_fabric_metadata_and_hashes() {
             .await
             .unwrap()
             .remove(0);
+        assert!(
+            dependencies
+                .iter()
+                .all(|edge| edge.origin_file.as_ref() == Some(&file.id))
+        );
         let sha = file.hashes.as_ref().unwrap()[0].clone();
         assert_eq!(
             sha.digest.as_str(),

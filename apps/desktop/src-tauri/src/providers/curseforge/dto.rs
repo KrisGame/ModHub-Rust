@@ -550,10 +550,7 @@ impl FileDto {
         );
         metadata.insert("isAvailable".into(), serde_json::json!(self.is_available));
         Ok(File {
-            id: FileId {
-                version: self.version_id(),
-                external_file: key(self.id.to_string())?,
-            },
+            id: self.file_id()?,
             filename: self.file_name,
             size_bytes: self.file_length,
             primary: None,
@@ -582,7 +579,7 @@ impl FileDto {
 
     pub(super) fn dependencies(self) -> Result<Vec<Dependency>, SourceError> {
         self.validate()?;
-        let origin = self.version_id();
+        let file = self.file_id()?;
         self.dependencies
             .ok_or(SourceError::InvalidResponse)?
             .into_iter()
@@ -595,7 +592,8 @@ impl FileDto {
                     other => DependencyKind::Other(other.to_string()),
                 };
                 Ok(Dependency {
-                    origin: origin.clone(),
+                    origin: file.version.clone(),
+                    origin_file: Some(file.clone()),
                     kind,
                     target_project: Some(ProjectId(SourceId::Curseforge(dependency.mod_id))),
                     target_version: None,
@@ -608,6 +606,13 @@ impl FileDto {
                 })
             })
             .collect()
+    }
+
+    fn file_id(&self) -> Result<FileId, SourceError> {
+        Ok(FileId {
+            version: self.version_id(),
+            external_file: key(self.id.to_string())?,
+        })
     }
 }
 

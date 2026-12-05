@@ -223,6 +223,7 @@ fn project_files_versions_dependencies_and_game_taxonomy() {
             .dependencies(version_id, cancel.clone())
             .await
             .unwrap();
+        assert_eq!(deps[0].origin_file.as_ref(), Some(&file.id));
         assert_eq!(deps[0].target_project, Some(ProjectId(id(101))));
         assert_eq!(deps[1].kind, DependencyKind::Other("44".into()));
         assert_eq!(deps[1].target_version, None);

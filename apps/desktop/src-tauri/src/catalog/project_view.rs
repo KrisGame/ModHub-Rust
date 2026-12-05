@@ -5,9 +5,13 @@ use std::{
     time::Duration,
 };
 
-use modhub::providers::{
-    Continuation, DependencyKind, DownloadAccess, FileHash, FileId, GameVersion, Operation,
-    Pagination, ProjectMember, ReleaseChannel, VersionId,
+use modhub::{
+    dependencies::{DependencyObservation, RelationTarget},
+    matching::Artifact,
+    providers::{
+        Continuation, Dependency, DependencyKind, DownloadAccess, FileHash, FileId, GameVersion,
+        Operation, Pagination, ProjectMember, ReleaseChannel, VersionId,
+    },
 };
 
 use super::*;
@@ -128,6 +132,31 @@ pub(crate) struct DeclaredDependency {
     target_project: Option<ProjectId>,
     target_version: Option<VersionId>,
     filename: Option<String>,
+}
+
+impl DeclaredDependency {
+    fn from_provider(
+        project: &ProjectId,
+        version: &VersionId,
+        dependency: Dependency,
+    ) -> Result<Self, SourceError> {
+        let kind = dependency.kind.clone();
+        let RelationTarget {
+            project,
+            artifact,
+            filename,
+            ..
+        } = DependencyObservation::from_provider(project, version, dependency)?.target;
+        Ok(Self {
+            kind,
+            target_project: project,
+            target_version: artifact.map(|artifact| match artifact {
+                Artifact::Version(version) => version,
+                Artifact::File(file) => file.version,
+            }),
+            filename,
+        })
+    }
 }
 
 #[derive(Serialize)]
@@ -297,30 +326,16 @@ impl Catalog {
                     }
                     ProjectRequest::Dependencies { version, .. } => {
                         check_known_version(&view, &version)?;
-                        let source = view.project.0.source();
                         let entries = provider
                             .dependencies(version.clone(), view.cancel.child_token())
                             .await?
                             .into_iter()
                             .map(|dependency| {
-                                if dependency.origin != version
-                                    || dependency
-                                        .target_project
-                                        .as_ref()
-                                        .is_some_and(|id| id.0.source() != source)
-                                    || dependency
-                                        .target_version
-                                        .as_ref()
-                                        .is_some_and(|id| id.0.source() != source)
-                                {
-                                    return Err(SourceError::InvalidResponse);
-                                }
-                                Ok(DeclaredDependency {
-                                    kind: dependency.kind,
-                                    target_project: dependency.target_project,
-                                    target_version: dependency.target_version,
-                                    filename: dependency.filename,
-                                })
+                                DeclaredDependency::from_provider(
+                                    &view.project,
+                                    &version,
+                                    dependency,
+                                )
                             })
                             .collect::<Result<_, _>>()?;
                         Ok(ProjectData::Dependencies { entries })
@@ -669,6 +684,39 @@ mod tests {
             json!(1)
         };
         serde_json::from_value(json!({"source": source, "id": value})).unwrap()
+    }
+
+    #[test]
+    fn dependency_projection_preserves_the_ipc_shape_and_rejects_foreign_ids() {
+        let project = id("modrinth");
+        let version = VersionId(project.0.clone());
+        let mut declaration: Dependency = serde_json::from_value(json!({
+            "origin": version,
+            "kind": {"other": "future-relation"},
+            "target_version": {"source": "modrinth", "id": "TargetVersion"},
+            "filename": "embedded.jar",
+            "provenance": {"source_metadata": {"private_fixture": "omitted"}}
+        }))
+        .unwrap();
+        let entry =
+            DeclaredDependency::from_provider(&project, &version, declaration.clone()).unwrap();
+        assert_eq!(
+            serde_json::to_value(ProjectData::Dependencies {
+                entries: vec![entry]
+            })
+            .unwrap(),
+            json!({"action": "dependencies", "entries": [{
+                "kind": {"other": "future-relation"},
+                "target_project": null,
+                "target_version": {"source": "modrinth", "id": "TargetVersion"},
+                "filename": "embedded.jar"
+            }]})
+        );
+        declaration.target_project = Some(id("curseforge"));
+        assert!(matches!(
+            DeclaredDependency::from_provider(&project, &version, declaration),
+            Err(SourceError::InvalidResponse)
+        ));
     }
 
     #[test]

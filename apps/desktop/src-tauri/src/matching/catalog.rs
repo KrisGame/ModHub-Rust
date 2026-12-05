@@ -24,9 +24,16 @@ pub const LIFETIME: Duration = Duration::from_secs(3_600);
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct Membership {
-    pub canonical_id: CanonicalProjectId,
+    canonical_id: CanonicalProjectId,
     /// Primary listing first, independently of arrival order.
-    pub projects: BTreeSet<ProjectId>,
+    projects: BTreeSet<ProjectId>,
+}
+
+impl Membership {
+    /// Resolve only members of this confirmed search-scoped group.
+    pub fn canonical_for(&self, project: &ProjectId) -> Option<CanonicalProjectId> {
+        self.projects.contains(project).then_some(self.canonical_id)
+    }
 }
 
 pub struct CatalogMatching {

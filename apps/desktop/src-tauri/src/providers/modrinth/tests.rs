@@ -213,6 +213,7 @@ fn project_versions_files_categories_and_dependencies_preserve_metadata() {
             .await
             .unwrap();
         assert_eq!(dependencies[0].target_project, None);
+        assert!(dependencies.iter().all(|edge| edge.origin_file.is_none()));
         assert!(dependencies[0].target_version.is_some());
         assert_eq!(
             dependencies[2].kind,

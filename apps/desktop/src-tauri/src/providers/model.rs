@@ -201,6 +201,8 @@ pub enum DependencyKind {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Dependency {
     pub origin: VersionId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_file: Option<FileId>,
     pub kind: DependencyKind,
     pub target_project: Option<ProjectId>,
     pub target_version: Option<VersionId>,

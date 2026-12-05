@@ -147,6 +147,9 @@ pub(super) fn normalize(
         download: DownloadAccess::Blocked,
         provenance: provenance(Default::default()),
     };
+    for dependency in &mut dependencies {
+        dependency.origin_file = Some(file.id.clone());
+    }
     Ok(Item {
         project,
         version,
@@ -372,6 +375,7 @@ fn edge(
     .into();
     Dependency {
         origin: origin.clone(),
+        origin_file: None,
         kind,
         target_project: None,
         target_version: None,
