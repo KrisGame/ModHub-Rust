@@ -126,20 +126,24 @@ impl Pass<'_, '_, '_> {
     ) -> Result<Option<Node>, Problem> {
         let project = match (&target.project, &target.artifact) {
             (Some(project), _) => project.clone(),
-            (_, Some(Artifact::Version(version))) => self
-                .metadata
-                .details(version)
-                .await?
-                .version
-                .project
-                .clone(),
-            (_, Some(Artifact::File(file))) => self
-                .metadata
-                .details(&file.version)
-                .await?
-                .version
-                .project
-                .clone(),
+            (_, Some(Artifact::Version(version))) => {
+                self.check_source_policy(version.0.source())?;
+                self.metadata
+                    .details(version)
+                    .await?
+                    .version
+                    .project
+                    .clone()
+            }
+            (_, Some(Artifact::File(file))) => {
+                self.check_source_policy(file.version.0.source())?;
+                self.metadata
+                    .details(&file.version)
+                    .await?
+                    .version
+                    .project
+                    .clone()
+            }
             _ => return Ok(None),
         };
         let identity = self.identity(&project)?;
@@ -272,7 +276,8 @@ impl Pass<'_, '_, '_> {
         let mut eligible = Vec::new();
         let mut rejected = None;
         let mut best = State::Incompatible;
-        let mut unavailable = false;
+        let mut unavailable = None;
+        let mut manual = true;
         for file in files.iter().filter(|file| {
             selected.is_none_or(|id| file.id == *id)
                 && filename.is_none_or(|name| file.filename == name)
@@ -282,7 +287,7 @@ impl Pass<'_, '_, '_> {
                 rejected.get_or_insert(Problem::ArtifactCompatibility(Box::new(report)));
                 continue;
             }
-            if !matches!(file.download, DownloadAccess::Direct { .. })
+            if !self.has_download_route(file)
                 && file.id.version.0.source() != Source::Local
                 && !self.context.is_some_and(|(inputs, _)| {
                     inputs
@@ -291,23 +296,28 @@ impl Pass<'_, '_, '_> {
                         .any(|installed| installed.file.as_ref() == Some(&file.id))
                 })
             {
-                unavailable = true;
+                unavailable.get_or_insert_with(|| {
+                    if self.policy.is_some() {
+                        policy::access_problem(file)
+                    } else {
+                        Problem::FileUnavailable
+                    }
+                });
                 continue;
             }
-            if report.state < best {
+            let needs_manual =
+                self.policy.is_some() && matches!(file.download, DownloadAccess::Manual { .. });
+            if (report.state, needs_manual) < (best, manual) {
                 best = report.state;
+                manual = needs_manual;
                 eligible.clear();
             }
-            if report.state == best {
+            if (report.state, needs_manual) == (best, manual) {
                 eligible.push(file);
             }
         }
         if eligible.is_empty() {
-            return Err(if unavailable {
-                Problem::FileUnavailable
-            } else {
-                rejected.unwrap_or(Problem::MissingFile)
-            });
+            return Err(unavailable.or(rejected).unwrap_or(Problem::MissingFile));
         }
         if eligible.len() == 1 {
             return Ok(eligible[0]);
@@ -331,7 +341,8 @@ impl Pass<'_, '_, '_> {
                 return;
             }
             let edge = &self.graph.edges[id];
-            if !matches!(edge.role, EdgeRole::Incompatible | EdgeRole::Advisory)
+            if edge.selected_by_user
+                || !matches!(edge.role, EdgeRole::Incompatible | EdgeRole::Advisory)
                 || edge.relationship.kind_status != EvidenceStatus::Confirmed
             {
                 continue;
@@ -419,7 +430,7 @@ impl Pass<'_, '_, '_> {
             }
         }
         for (id, edge) in self.graph.edges.iter().enumerate() {
-            if edge.role != EdgeRole::Required {
+            if edge.role != EdgeRole::Required && !edge.selected_by_user {
                 continue;
             }
             let identity = if let Some(project) = &edge.relationship.target.project {
@@ -488,6 +499,9 @@ impl Pass<'_, '_, '_> {
                     .filter_map(|&id| self.graph.edges[id].relationship.target.project.clone())
                     .collect();
                 for project in projects {
+                    if self.check_source_policy(project.0.source()).is_err() {
+                        continue;
+                    }
                     let versions = match self.metadata.versions(&project).await {
                         Ok(versions) => versions,
                         Err(problem) => {
@@ -499,7 +513,17 @@ impl Pass<'_, '_, '_> {
                             continue;
                         }
                     };
-                    for version in versions.iter() {
+                    let mut candidates: Vec<_> = versions.iter().collect();
+                    if let Some(policy) = self.policy {
+                        candidates.sort_by_key(|version| {
+                            policy
+                                .settings
+                                .channels
+                                .rank(version.channel.as_ref())
+                                .unwrap_or(u8::MAX)
+                        });
+                    }
+                    for version in candidates {
                         if self.metadata.cancel.is_cancelled()
                             || Instant::now() >= self.metadata.deadline
                         {
@@ -523,6 +547,11 @@ impl Pass<'_, '_, '_> {
                                     None => true,
                                 }
                         }) {
+                            continue;
+                        }
+                        if self.check_policy(version).is_err()
+                            || self.check_version_compatibility(version).is_err()
+                        {
                             continue;
                         }
                         let selection = Selection {
@@ -642,7 +671,11 @@ impl Pass<'_, '_, '_> {
                 | Problem::PinnedConflict { .. }
                 | Problem::MissingVersion
                 | Problem::MissingFile
-                | Problem::FileUnavailable => {
+                | Problem::FileUnavailable
+                | Problem::AutomaticDownloadForbidden
+                | Problem::DownloadAccessUnknown
+                | Problem::ChannelExcluded(_)
+                | Problem::SourceExcluded(_) => {
                     origins.extend(issue.node);
                 }
                 _ => {}
@@ -673,6 +706,9 @@ impl Pass<'_, '_, '_> {
             {
                 continue;
             }
+            if self.check_source_policy(node.project.0.source()).is_err() {
+                continue;
+            }
             let attempts = tried.entry(node.identity.clone()).or_default();
             attempts.insert(selection_for(&node));
             let versions = match self.metadata.versions(&node.project).await {
@@ -685,12 +721,23 @@ impl Pass<'_, '_, '_> {
                     continue;
                 }
             };
-            for version in versions.iter() {
+            let mut candidates: Vec<_> = versions.iter().collect();
+            if let Some(policy) = self.policy {
+                candidates.sort_by_key(|version| {
+                    policy
+                        .settings
+                        .channels
+                        .rank(version.channel.as_ref())
+                        .unwrap_or(u8::MAX)
+                });
+            }
+            for version in candidates {
                 if self.metadata.cancel.is_cancelled() || Instant::now() >= self.metadata.deadline {
                     self.graph.issues.push(issue(Problem::Limit(Limit::Time)));
                     return;
                 }
-                if self.check_version_compatibility(version).is_err()
+                if self.check_policy(version).is_err()
+                    || self.check_version_compatibility(version).is_err()
                     || !edges.iter().all(|&id| {
                         let row = &self.graph.edges[id].relationship;
                         self.check_constraint(

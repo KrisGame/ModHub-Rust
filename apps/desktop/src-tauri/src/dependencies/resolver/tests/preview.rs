@@ -193,7 +193,17 @@ fn restricted_access_has_no_download_action() {
         assert_eq!(plan.download_estimate(), DownloadEstimate::default());
         assert!(plan.files().is_empty());
         let issue = &plan.compatibility().findings[0].issue;
-        assert_eq!(issue.problem, Problem::FileUnavailable);
+        assert_eq!(
+            issue.problem,
+            if matches!(
+                fixture.versions[&selection.version].files[0].download,
+                DownloadAccess::Unknown
+            ) {
+                Problem::DownloadAccessUnknown
+            } else {
+                Problem::AutomaticDownloadForbidden
+            }
+        );
         assert_eq!(issue.root.as_ref(), Some(&selection));
     }
 }

@@ -42,6 +42,7 @@ pub struct Edge {
     /// Bound artifact, when known. The original target remains on the relationship.
     pub to: Option<NodeId>,
     pub role: EdgeRole,
+    pub selected_by_user: bool,
     pub relationship: AssessedRelationship,
 }
 
@@ -53,11 +54,17 @@ pub enum Limit {
     Requests,
     Payload,
     Passes,
+    Alternatives,
     Time,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Problem {
+    SourceExcluded(crate::providers::Source),
+    ChannelExcluded(Option<crate::providers::ReleaseChannel>),
+    AutomaticDownloadForbidden,
+    DownloadAccessUnknown,
+    UnresolvedRelationshipSelection,
     MissingVersion,
     MissingFile,
     FileUnavailable,
@@ -149,7 +156,7 @@ impl DependencyGraph {
     pub(crate) fn detect_cycles(&mut self) {
         let mut outgoing = vec![Vec::new(); self.nodes.len()];
         for (index, edge) in self.edges.iter().enumerate() {
-            if edge.role == EdgeRole::Required
+            if (edge.role == EdgeRole::Required || edge.selected_by_user)
                 && let Some(target) = edge.to
             {
                 outgoing[edge.from].push((index, target));

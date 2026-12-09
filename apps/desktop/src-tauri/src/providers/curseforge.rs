@@ -9,6 +9,7 @@ use serde::de::DeserializeOwned;
 use super::*;
 
 mod dto;
+pub(crate) use dto::site_url;
 
 pub(super) use dto::ProjectFilePolicy;
 #[cfg(test)]

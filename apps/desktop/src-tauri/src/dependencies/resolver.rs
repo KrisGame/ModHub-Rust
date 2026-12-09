@@ -1,8 +1,10 @@
 //! Bounded metadata resolution for a caller-owned revision. All observations
 //! and provider snapshots are held in memory for this operation.
 
+mod alternatives;
 mod compatibility;
 mod metadata;
+mod policy;
 pub mod preview;
 #[cfg(test)]
 mod tests;
@@ -37,6 +39,7 @@ use crate::{
     },
 };
 use metadata::{MAX_OBSERVATIONS_PER_NODE, Metadata};
+use policy::PolicyContext;
 
 const MAX_EXTRA_OBSERVATIONS: usize = 4_096;
 const MAX_MEMBERSHIPS: usize = 1_024;
@@ -84,6 +87,7 @@ impl ResolveLimits {
     }
 }
 
+#[derive(Clone)]
 pub struct ResolveRequest<'a> {
     /// Consumer compares this with the current revision before publishing.
     pub revision: Uuid,
@@ -212,67 +216,9 @@ impl<'a> Resolver<'a> {
                 cancel.child_token(),
                 retain_file_provenance,
             );
-            let mut preferences = BTreeMap::new();
-            let mut tried = BTreeMap::new();
-            let graph = loop {
-                metadata.stats.passes += 1;
-                let mut pass = Pass::new(&request, &mut metadata, &preferences, context);
-                pass.build().await;
-                let next = if context.is_some() {
-                    pass.reconcile_compatibility(&mut tried).await
-                } else {
-                    pass.reconcile()
-                };
-                let mut graph = pass.graph;
-                if next.is_empty() || (context.is_some() && next == preferences) {
-                    break graph;
-                }
-                if metadata.stats.passes == self.limits.passes
-                    || next
-                        .iter()
-                        .all(|(key, value)| preferences.get(key) == Some(value))
-                {
-                    graph.issues.push(issue(Problem::Limit(Limit::Passes)));
-                    break graph;
-                }
-                if context.is_some() {
-                    preferences = next;
-                } else {
-                    preferences.extend(next);
-                }
-            };
-            let mut graph = graph;
-            graph.detect_cycles();
-            metadata.stats.depth = graph.nodes.iter().map(|node| node.depth).max().unwrap_or(0);
-            if cancel.is_cancelled() {
-                return Err(SourceError::Cancelled);
-            }
-            if graph
-                .issues
-                .iter()
-                .any(|issue| issue.problem == Problem::Provider(SourceError::Cancelled))
-            {
-                return Err(SourceError::Cancelled);
-            }
-            let compatibility = context.map(|(inputs, environment)| {
-                let mut report = super::compatibility::assess_graph(&graph, environment, inputs);
-                for (id, node) in graph.nodes.iter().enumerate() {
-                    if let Some(version) = metadata.cached_version(&node.version) {
-                        let version =
-                            compatibility::version_assessment(version, inputs, environment);
-                        report.include_version(id, version);
-                    }
-                }
-                report
-            });
-            let resolution = Resolution {
-                revision: request.revision,
-                game_version: request.game_version,
-                loader: request.loader,
-                graph,
-                stats: std::mem::take(&mut metadata.stats),
-                compatibility,
-            };
+            let resolution = self
+                .solve(&request, context, &mut metadata, None, self.limits.passes)
+                .await?;
             let result = project(resolution, &metadata, environment.as_ref());
             if cancel.is_cancelled() {
                 return Err(SourceError::Cancelled);
@@ -280,6 +226,77 @@ impl<'a> Resolver<'a> {
             Ok(result)
         })
         .await
+    }
+
+    async fn solve(
+        &self,
+        request: &ResolveRequest<'_>,
+        context: Option<(&Inputs<'_>, &Environment)>,
+        metadata: &mut Metadata<'_>,
+        policy: Option<PolicyContext<'_>>,
+        max_passes: usize,
+    ) -> Result<Resolution, SourceError> {
+        let mut preferences = BTreeMap::new();
+        let first_pass = metadata.stats.passes;
+        let mut tried = BTreeMap::new();
+        let graph = loop {
+            metadata.stats.passes += 1;
+            let mut pass = Pass::new(request, metadata, &preferences, context, policy);
+            pass.build().await;
+            let next = if context.is_some() {
+                pass.reconcile_compatibility(&mut tried).await
+            } else {
+                pass.reconcile()
+            };
+            let mut graph = pass.graph;
+            if next.is_empty() || (context.is_some() && next == preferences) {
+                break graph;
+            }
+            if metadata.stats.passes - first_pass == max_passes
+                || next
+                    .iter()
+                    .all(|(key, value)| preferences.get(key) == Some(value))
+            {
+                graph.issues.push(issue(Problem::Limit(Limit::Passes)));
+                break graph;
+            }
+            if context.is_some() {
+                preferences = next;
+            } else {
+                preferences.extend(next);
+            }
+        };
+        let mut graph = graph;
+        graph.detect_cycles();
+        metadata.stats.depth = graph.nodes.iter().map(|node| node.depth).max().unwrap_or(0);
+        if metadata.cancel.is_cancelled() {
+            return Err(SourceError::Cancelled);
+        }
+        if graph
+            .issues
+            .iter()
+            .any(|issue| issue.problem == Problem::Provider(SourceError::Cancelled))
+        {
+            return Err(SourceError::Cancelled);
+        }
+        let compatibility = context.map(|(inputs, environment)| {
+            let mut report = super::compatibility::assess_graph(&graph, environment, inputs);
+            for (id, node) in graph.nodes.iter().enumerate() {
+                if let Some(version) = metadata.cached_version(&node.version) {
+                    let version = compatibility::version_assessment(version, inputs, environment);
+                    report.include_version(id, version);
+                }
+            }
+            report
+        });
+        Ok(Resolution {
+            revision: request.revision,
+            game_version: request.game_version.clone(),
+            loader: request.loader.clone(),
+            graph,
+            stats: metadata.stats.clone(),
+            compatibility,
+        })
     }
 }
 
@@ -295,6 +312,7 @@ struct Pass<'a, 'r, 'p> {
     identities: BTreeMap<&'r ProjectId, Option<CanonicalProjectId>>,
     preferred_versions: BTreeSet<crate::providers::VersionId>,
     context: Option<(&'a Inputs<'a>, &'a Environment)>,
+    policy: Option<PolicyContext<'a>>,
 }
 
 fn issue(problem: Problem) -> Issue {
@@ -312,6 +330,7 @@ impl<'a, 'r, 'p> Pass<'a, 'r, 'p> {
         metadata: &'a mut Metadata<'p>,
         preferences: &'a BTreeMap<ProjectIdentity, Selection>,
         context: Option<(&'a Inputs<'a>, &'a Environment)>,
+        policy: Option<PolicyContext<'a>>,
     ) -> Self {
         Self {
             request,
@@ -340,6 +359,7 @@ impl<'a, 'r, 'p> Pass<'a, 'r, 'p> {
                 })
                 .collect(),
             context,
+            policy,
         }
     }
 
@@ -419,6 +439,20 @@ impl<'a, 'r, 'p> Pass<'a, 'r, 'p> {
             from += 1;
         }
         self.bind_non_required();
+        if let Some(policy) = self.policy {
+            for selected in policy.choices {
+                if !self
+                    .graph
+                    .edges
+                    .iter()
+                    .any(|edge| edge.selected_by_user && selected.matches(&edge.relationship))
+                {
+                    self.graph
+                        .issues
+                        .push(issue(Problem::UnresolvedRelationshipSelection));
+                }
+            }
+        }
     }
 
     fn insert(
@@ -480,10 +514,12 @@ impl<'a, 'r, 'p> Pass<'a, 'r, 'p> {
         {
             return Err(Problem::AmbiguousIdentity);
         }
+        self.check_source_policy(selection.project.0.source())?;
         let details = self.metadata.details(&selection.version).await?;
         if details.version.project != selection.project {
             return Err(Problem::AmbiguousIdentity);
         }
+        self.check_policy(&details.version)?;
         if self.context.is_some() {
             self.check_version_compatibility(&details.version)?;
         } else {
@@ -495,7 +531,7 @@ impl<'a, 'r, 'p> Pass<'a, 'r, 'p> {
         } else {
             choose_file(&details.files, selection.file.as_ref(), filename)?
         };
-        if !matches!(file.download, DownloadAccess::Direct { .. })
+        if !self.has_download_route(file)
             && selection.project.0.source() != Source::Local
             && !self.context.is_some_and(|(inputs, _)| {
                 inputs.installed.iter().any(|entry| {
@@ -569,19 +605,28 @@ impl<'a, 'r, 'p> Pass<'a, 'r, 'p> {
         if side_unknown && matches!(role, EdgeRole::Required | EdgeRole::Incompatible) {
             role = EdgeRole::Uncertain;
         }
+        let selected_by_user = self.policy.is_some_and(|policy| {
+            policy::selectable(&relationship, role)
+                && policy
+                    .choices
+                    .iter()
+                    .any(|choice| choice.matches(&relationship))
+        });
         let id = self.graph.edges.len();
         if self.check_runtime_dependency(from, id, &relationship, side_unknown) {
             self.graph.edges.push(Edge {
                 from,
                 to: None,
                 role: EdgeRole::Runtime,
+                selected_by_user: false,
                 relationship,
             });
             return;
         }
         let depth = self.graph.nodes[from].depth + 1;
         let bound = match role {
-            EdgeRole::Required => self
+            _ if selected_by_user && side_unknown => Err(Problem::UnknownDependencySide),
+            _ if role == EdgeRole::Required || selected_by_user => self
                 .resolve_target(&relationship)
                 .await
                 .and_then(|node| self.insert(node, depth, Some(id)))
@@ -611,6 +656,7 @@ impl<'a, 'r, 'p> Pass<'a, 'r, 'p> {
             from,
             to,
             role,
+            selected_by_user,
             relationship,
         });
     }
@@ -631,13 +677,15 @@ impl<'a, 'r, 'p> Pass<'a, 'r, 'p> {
             };
             let project = match &target.project {
                 Some(project) => project.clone(),
-                None => self
-                    .metadata
-                    .details(version)
-                    .await?
-                    .version
-                    .project
-                    .clone(),
+                None => {
+                    self.check_source_policy(version.0.source())?;
+                    self.metadata
+                        .details(version)
+                        .await?
+                        .version
+                        .project
+                        .clone()
+                }
             };
             if let Some(node) = self.reusable_target(&project, target, constraint).await? {
                 return Ok(node);
@@ -657,6 +705,11 @@ impl<'a, 'r, 'p> Pass<'a, 'r, 'p> {
         let project = target.project.as_ref().ok_or(Problem::UnresolvedTarget)?;
         if let Some(node) = self.reusable_target(project, target, constraint).await? {
             return Ok(node);
+        }
+        if self.policy.is_some() {
+            return self
+                .resolve_policy_target(project, target, constraint)
+                .await;
         }
         let versions = self.metadata.versions(project).await?;
         let mut failure = Problem::MissingVersion;
@@ -744,6 +797,16 @@ impl<'a, 'r, 'p> Pass<'a, 'r, 'p> {
         constraint: Option<VersionRequirement<'_>>,
     ) -> Result<Option<Node>, Problem> {
         let identity = self.identity(project)?;
+        if let Some(forced) = self.policy.and_then(|policy| policy.forced)
+            && forced.0 == &identity
+        {
+            let node = self.resolve_selection(forced.1, None, None).await?;
+            return if self.matches(&node, target, constraint)? {
+                Ok(Some(node))
+            } else {
+                Err(Problem::UnresolvedTarget)
+            };
+        }
         if let Some(preferred) = self.preferences.get(&identity)
             && let Ok(candidate) = self.resolve_selection(preferred, None, None).await
             && self.matches(&candidate, target, constraint)?
@@ -783,8 +846,12 @@ impl<'a, 'r, 'p> Pass<'a, 'r, 'p> {
         constraint: Option<VersionRequirement<'_>>,
     ) -> Result<bool, Problem> {
         if let Some(project) = &target.project {
-            let exact =
-                target.artifact.is_some() || target.filename.is_some() || constraint.is_some();
+            let exact = target.artifact.is_some()
+                || target.filename.is_some()
+                || constraint.is_some()
+                || self
+                    .policy
+                    .is_some_and(|policy| !policy.settings.allow_source_alternatives);
             if if exact {
                 node.project != *project
             } else {

@@ -5,13 +5,20 @@ use std::collections::BTreeSet;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::{Metadata, Resolution, ResolveRequest, Resolver};
+use super::alternatives;
+pub use super::alternatives::{Alternative, AlternativeChange, AlternativeSearch, ManualDownload};
+pub use super::policy::{ChannelPolicy, InstallationPolicy, ManualReason, RelationshipChoice};
+use super::{
+    Metadata, Resolution, ResolveRequest, Resolver,
+    compatibility::bounded_inputs,
+    policy::{PolicyContext, manual_route},
+};
 use crate::{
     dependencies::{
         compatibility::{Environment, GraphAssessment, Inputs, State},
         graph::{DependencyGraph, EdgeId, EdgeRole, NodeId, Selection},
     },
-    providers::{DownloadAccess, File, SourceError},
+    providers::{DownloadAccess, File, SourceError, with_cancellation},
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -24,6 +31,9 @@ pub enum PlanStatus {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FileAction {
     Add,
+    Manual {
+        reason: ManualReason,
+    },
     /// The snapshot cannot supply this file as a new installation.
     Unavailable,
 }
@@ -37,6 +47,20 @@ pub struct PlannedFile {
     pub action: FileAction,
     pub selected_by_user: bool,
     pub required_by: Vec<EdgeId>,
+}
+
+impl PlannedFile {
+    pub fn manual_download(&self) -> Option<ManualDownload> {
+        let FileAction::Manual { reason } = self.action else {
+            return None;
+        };
+        let (official_url, _) = manual_route(&self.file)?;
+        Some(ManualDownload {
+            file: self.file.id.clone(),
+            official_url,
+            reason,
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -56,6 +80,10 @@ pub struct InstallPlan {
     files: Vec<PlannedFile>,
     estimate: DownloadEstimate,
     status: PlanStatus,
+    policy: InstallationPolicy,
+    relationship_choices: BTreeSet<RelationshipChoice>,
+    alternative_search: AlternativeSearch,
+    alternatives: Vec<Alternative>,
 }
 
 impl InstallPlan {
@@ -87,6 +115,22 @@ impl InstallPlan {
         self.estimate
     }
 
+    pub fn policy(&self) -> &InstallationPolicy {
+        &self.policy
+    }
+
+    pub fn relationship_choices(&self) -> &BTreeSet<RelationshipChoice> {
+        &self.relationship_choices
+    }
+
+    pub fn alternatives(&self) -> &[Alternative] {
+        &self.alternatives
+    }
+
+    pub fn alternative_search(&self) -> &AlternativeSearch {
+        &self.alternative_search
+    }
+
     pub fn status(&self) -> PlanStatus {
         self.status
     }
@@ -101,27 +145,82 @@ impl Resolver<'_> {
         inputs: &Inputs<'_>,
         cancel: CancellationToken,
     ) -> Result<InstallPlan, SourceError> {
-        if !inputs.installed.is_empty() {
+        self.preview_installation_with_policy(
+            request,
+            inputs,
+            &InstallationPolicy::default(),
+            &BTreeSet::new(),
+            cancel,
+        )
+        .await
+    }
+
+    pub async fn preview_installation_with_policy(
+        &self,
+        request: ResolveRequest<'_>,
+        inputs: &Inputs<'_>,
+        policy: &InstallationPolicy,
+        relationship_choices: &BTreeSet<RelationshipChoice>,
+        cancel: CancellationToken,
+    ) -> Result<InstallPlan, SourceError> {
+        if !inputs.installed.is_empty()
+            || request.roots.is_empty()
+            || request.roots.len() > self.limits.nodes
+            || request.memberships.len() > super::MAX_MEMBERSHIPS
+            || relationship_choices.len() > 64
+            || !bounded_inputs(inputs)
+        {
             return Err(SourceError::InvalidRequest);
         }
-        let roots = request.roots;
-        self.run(
-            request,
-            Some(inputs),
-            cancel,
-            true,
-            |result, metadata, environment| {
-                build_plan(
-                    result,
-                    metadata,
-                    environment
-                        .expect("compatibility inputs supply the environment")
-                        .clone(),
-                    roots,
+        let environment = Environment {
+            game_version: request.game_version.clone(),
+            loader: request.loader.clone(),
+            loader_version: inputs.loader_version.clone(),
+            java_version: inputs.java_version.clone(),
+            side: inputs.side,
+        };
+        let policy_context = PolicyContext {
+            settings: policy,
+            choices: relationship_choices,
+            forced: None,
+        };
+        with_cancellation(&cancel, async {
+            let _slot = self
+                .operations
+                .acquire()
+                .await
+                .expect("resolver owns semaphore");
+            let mut metadata =
+                Metadata::new(&self.providers, self.limits, cancel.child_token(), true);
+            let resolution = self
+                .solve(
+                    &request,
+                    Some((inputs, &environment)),
+                    &mut metadata,
+                    Some(policy_context),
+                    self.limits.passes,
                 )
-            },
-        )
-        .await?
+                .await?;
+            let (alternatives, search) = alternatives::search(
+                self,
+                &request,
+                (inputs, &environment),
+                &mut metadata,
+                &resolution,
+                policy_context,
+            )
+            .await?;
+            let mut plan = build_plan(resolution, &metadata, environment, request.roots)?;
+            plan.policy = policy.clone();
+            plan.relationship_choices = relationship_choices.clone();
+            plan.alternatives = alternatives;
+            plan.alternative_search = search;
+            if cancel.is_cancelled() {
+                return Err(SourceError::Cancelled);
+            }
+            Ok(plan)
+        })
+        .await
     }
 }
 
@@ -138,7 +237,7 @@ fn build_plan(
     let roots: BTreeSet<_> = graph.roots.iter().copied().collect();
     let mut required_by = vec![Vec::new(); graph.nodes.len()];
     for (id, edge) in graph.edges.iter().enumerate() {
-        if edge.role == EdgeRole::Required
+        if (edge.role == EdgeRole::Required || edge.selected_by_user)
             && let Some(target) = edge.to
         {
             required_by[target].push(id);
@@ -159,6 +258,8 @@ fn build_plan(
                 None => estimate.unknown_sizes += 1,
             }
             FileAction::Add
+        } else if let Some((_, reason)) = manual_route(&file) {
+            FileAction::Manual { reason }
         } else {
             FileAction::Unavailable
         };
@@ -171,16 +272,20 @@ fn build_plan(
         });
     }
 
-    let status = if compatibility.state == State::Incompatible || estimate.files == 0 {
-        PlanStatus::Blocked
-    } else if compatibility.state == State::CompatibleMetadata
-        && graph.is_complete()
-        && estimate.files == files.len()
-    {
-        PlanStatus::FullyResolved
-    } else {
-        PlanStatus::PartiallyResolved
-    };
+    let has_manual = files
+        .iter()
+        .any(|entry| matches!(entry.action, FileAction::Manual { .. }));
+    let status =
+        if compatibility.state == State::Incompatible || (estimate.files == 0 && !has_manual) {
+            PlanStatus::Blocked
+        } else if compatibility.state == State::CompatibleMetadata
+            && graph.is_complete()
+            && estimate.files == files.len()
+        {
+            PlanStatus::FullyResolved
+        } else {
+            PlanStatus::PartiallyResolved
+        };
     Ok(InstallPlan {
         revision: result.revision,
         environment,
@@ -195,5 +300,9 @@ fn build_plan(
         files,
         estimate,
         status,
+        policy: InstallationPolicy::default(),
+        relationship_choices: BTreeSet::new(),
+        alternative_search: AlternativeSearch::default(),
+        alternatives: Vec::new(),
     })
 }

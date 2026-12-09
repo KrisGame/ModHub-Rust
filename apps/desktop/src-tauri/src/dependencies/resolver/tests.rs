@@ -11,6 +11,7 @@ use super::*;
 use crate::{matching::catalog::CatalogMatching, providers::*};
 
 mod compatibility;
+mod policy;
 mod preview;
 
 fn key(value: &str) -> ExternalKey {
@@ -86,7 +87,7 @@ fn details(
             version_number: Some(order.to_string()),
             game_versions: Some(vec![GameVersion(key("1.20.1"))]),
             loaders: Some(vec![Loader::Fabric]),
-            channel: None,
+            channel: Some(ReleaseChannel::Release),
             published_at_unix_ms: Some(order),
             provenance: Provenance::default(),
         },

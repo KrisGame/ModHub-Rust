@@ -200,7 +200,27 @@ impl<'a> Metadata<'a> {
                 // Preserve normalized origin data without retaining arbitrary
                 // provider metadata for every candidate in the operation.
                 let origin = &mut file.provenance;
+                let reason = origin
+                    .source_metadata
+                    .remove("download_reason")
+                    .filter(|value| {
+                        matches!(
+                            value.as_str(),
+                            Some(
+                                "unavailable"
+                                    | "distribution_restricted"
+                                    | "unknown"
+                                    | "untrusted_url"
+                                    | "missing_url"
+                            )
+                        )
+                    });
                 origin.source_metadata.clear();
+                if let Some(reason) = reason {
+                    origin
+                        .source_metadata
+                        .insert("download_reason".into(), reason);
+                }
                 origin
                     .api_version
                     .take_if(|value| value.len() > MAX_PROVENANCE_TEXT_BYTES);
