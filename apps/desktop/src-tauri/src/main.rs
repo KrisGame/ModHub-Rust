@@ -5,6 +5,8 @@ mod app_paths;
 mod catalog;
 mod catalog_ipc;
 mod jobs_ipc;
+mod preview;
+mod preview_ipc;
 mod settings_ipc;
 mod storage;
 
@@ -32,7 +34,10 @@ fn with_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builde
         catalog_ipc::read_project_view,
         catalog_ipc::start_project_view,
         catalog_ipc::close_project_view,
-        catalog_ipc::open_project_link
+        catalog_ipc::open_project_link,
+        preview_ipc::preview_installation,
+        preview_ipc::cancel_installation_preview,
+        preview_ipc::verify_preview_freshness
     ])
 }
 
@@ -96,6 +101,7 @@ fn main() {
             let events = forward_job_events(app.handle(), &jobs);
             app.manage(jobs);
             app.manage(catalog::Catalog::new(None));
+            app.manage(preview::PreviewService::new());
             app.manage(Shutdown {
                 phase: AtomicU8::new(0),
                 events,
@@ -120,6 +126,8 @@ fn main() {
                 }
                 let app = app.clone();
                 tauri::async_runtime::spawn(async move {
+                    app.state::<preview::PreviewService>()
+                        .shutdown(app.state::<JobManager>().inner());
                     app.state::<catalog::Catalog>().shutdown().await;
                     drain_jobs_and_close_storage(
                         app.state::<JobManager>().inner(),
@@ -235,6 +243,103 @@ mod tests {
             assert!(get_ipc_response(&main, remote).is_err());
         }
         tauri::async_runtime::block_on(app.state::<super::catalog::Catalog>().shutdown());
+    }
+
+    #[test]
+    fn preview_ipc_validates_payload_and_scope() {
+        use serde_json::json;
+        use tauri::Manager;
+
+        let root = tempfile::tempdir().unwrap();
+        let app = super::with_commands(mock_builder())
+            .build(tauri::generate_context!())
+            .unwrap();
+        let jobs = modhub::jobs::JobManager::new();
+        app.manage(jobs.clone());
+        app.manage(super::catalog::Catalog::new(None));
+        app.manage(super::preview::PreviewService::new());
+        let window = |label| {
+            WebviewWindowBuilder::new(&app, label, WebviewUrl::default())
+                .data_directory(root.path().join(label))
+                .build()
+                .unwrap()
+        };
+        let main = window("main");
+        let other = window("other");
+        let id = uuid::Uuid::new_v4();
+
+        // Unknown field rejected
+        let unknown_field = json!({
+            "request": {
+                "revision": id,
+                "game_version": "1.21.1",
+                "loader": "fabric",
+                "roots": [],
+                "extra": true
+            }
+        });
+        let err =
+            get_ipc_response(&main, request("preview_installation", unknown_field)).unwrap_err();
+        assert_eq!(err["code"], "INVALID_REQUEST");
+
+        // Cancel preview accepts valid v4 UUID and rejects nil UUID
+        let cancel_ok = json!({ "revision": id });
+        assert!(
+            get_ipc_response(
+                &main,
+                request("cancel_installation_preview", cancel_ok.clone())
+            )
+            .is_ok()
+        );
+        let cancel_bad = json!({ "revision": uuid::Uuid::nil() });
+        let err = get_ipc_response(&main, request("cancel_installation_preview", cancel_bad))
+            .unwrap_err();
+        assert_eq!(err["code"], "INVALID_REQUEST");
+
+        // Verify freshness rejects malformed fingerprint
+        let bad_fresh = json!({
+            "request": {
+                "expected": {
+                    "revision": id,
+                    "profile_revision": uuid::Uuid::nil(),
+                    "snapshot_fingerprint": "not-a-sha256"
+                },
+                "request": {
+                    "revision": id,
+                    "game_version": "1.21.1",
+                    "loader": "fabric",
+                    "roots": []
+                }
+            }
+        });
+        let err = get_ipc_response(
+            &main,
+            request("verify_preview_freshness", bad_fresh.clone()),
+        )
+        .unwrap_err();
+        assert_eq!(err["code"], "INVALID_REQUEST");
+
+        // Non-main window and remote origin denied for all three preview commands
+        for (command, payload) in [
+            (
+                "preview_installation",
+                json!({"request": {"revision": id, "game_version": "1.21.1", "loader": "fabric", "roots": []}}),
+            ),
+            ("cancel_installation_preview", cancel_ok),
+            ("verify_preview_freshness", bad_fresh),
+        ] {
+            assert!(get_ipc_response(&other, request(command, payload.clone())).is_err());
+            let mut remote = request(command, payload);
+            remote.url = "https://example.invalid".parse().unwrap();
+            assert!(get_ipc_response(&main, remote).is_err());
+        }
+
+        tauri::async_runtime::block_on(async {
+            app.state::<super::preview::PreviewService>()
+                .shutdown(&jobs);
+            app.state::<super::catalog::Catalog>().shutdown().await;
+            jobs.shutdown().await;
+        });
     }
 
     #[test]

@@ -2,11 +2,11 @@
 
 ## Current stage
 
-E00–E05 приняты локально. В E06 ядро строит граф обязательных зависимостей, выдаёт отчёт совместимости, рассчитывает предпросмотр с политикой каналов и источников, ручными маршрутами CurseForge, явным выбором необязательных и предполагаемых связей, ограниченным поиском проверенных альтернатив и сверкой плана со снимком установленного профиля и lockfile (защита закреплений, ручных/неизвестных/локально изменённых/неотслеживаемых файлов, прямые и транзитивные обратные зависимости, криптографическая привязка актуальности и подтверждений). Project Details показывает оценки деклараций, связи из описаний и обратные связи текущего поиска.
+E00–E06 приняты локально. В E06 реализованы модель связей и доказательств, обнаружение и оценка доказательств, граф и базовый resolver, Compatibility Engine, предпросмотр плана установки с политикой каналов/источников, ручными маршрутами CurseForge, ограниченным поиском проверенных альтернатив, сверкой плана со снимком установленного профиля/lockfile, типизированный read-only IPC (`preview_installation`, `cancel_installation_preview`, `verify_preview_freshness`) и компактная панель предпросмотра черновика в UI без записи в БД, lockfile и ФС.
 
 ## Current task
 
-MH-E06-07 завершён. Предпросмотр и сверка плана работают со снимком установленного профиля и lockfile, защищают закрепления и пользовательские файлы, проверяют прямые и транзитивные обратные зависимости с учётом неполноты покрытия и привязывают план и подтверждения к ревизии и отпечатку входных данных.
+MH-E06-08 и этап E06 завершены. Восстановлен инструментарий (`PowerShell 7.6.9`, `pnpm 11.25.0`, `just`), разблокированы `just quality-critical`, `pnpm audit` и Windows junction-тест. Подключён типизированный read-only IPC предпросмотра с `JobManager`, защитой от гонок по `run_id` и компактная панель черновика (отдельная модель состояния `draft-preview.ts` и компонент `InstallationPreviewPanel.tsx`).
 
 ## Completed
 
@@ -50,6 +50,7 @@ MH-E06-07 завершён. Предпросмотр и сверка плана 
 - MH-E06-05. Resolver формирует неизменяемый `InstallPlan` из того же снимка метаданных. План сохраняет исходные ID, происхождение и причины, различает три состояния и считает общие файлы один раз. [Контракт](ARCHITECTURE.md#предпросмотр-плана-установки)
 - MH-E06-06. Введены `InstallationPolicy`, `ChannelPolicy`, `RelationshipChoice`, разрешённые ручные маршруты CurseForge (`FileAction::Manual`, `ManualDownload`, `ManualReason`) и ограниченный поиск проверенных альтернатив `Alternative` / `AlternativeSearch` без обращений к исключённым источникам и без подмены неподтверждённой идентичности. Коммит `4d6e7d2`. [Контракт](ARCHITECTURE.md#предпросмотр-плана-установки)
 - MH-E06-07. Расширены `InstallPlan` и `Resolver::preview_installation` / `preview_reconciliation` для сверки со снимком lockfile и профиля (`Inputs.installed`, `InstalledSnapshot`, `InstalledRecord`, `PinMode`, `InstalledOrigin`). Реализованы классификация 9 видов действий, семантическое сравнение версий без лексикографического fallback (`compare_versions` / `VersionOrder`), защита закреплений и пользовательских/неотслеживаемых/неизвестных/локально изменённых файлов, fixed-point проверка прямых и транзитивных обратных зависимостей с `ReverseDependencyCoverage`, предложения сирот без автоудаления и контракт актуальности/подтверждений (`FreshnessSnapshot`, `ConfirmationToken`, `verify_freshness`, `verify_executable`). [Контракт](ARCHITECTURE.md#предпросмотр-плана-установки)
+- MH-E06-08. Восстановлен инструментарий (`PowerShell 7.6.9`, `pnpm 11.25.0`, `just`). Подключён типизированный read-only IPC (`preview_installation`, `cancel_installation_preview`, `verify_preview_freshness`) поверх `PreviewService`, `JobManager`, `Resolver::preview_reconciliation` и `AppError`. Реализованы отдельная модель состояния черновика (`draft-preview.ts`) и компактная панель предпросмотра (`InstallationPreviewPanel.tsx`) с поддержкой RU/EN, светлой/тёмной тем, минимальной ширины `480×420`, целевых каталогов по типу контента и выбора мира для датапаков, без побочных эффектов в БД/lockfile/ФС. Проведена итоговая приёмка E06. [Отчёт](SETUP_REPORT.md#mh-e06-08)
 
 ## In progress
 
@@ -57,7 +58,7 @@ MH-E06-07 завершён. Предпросмотр и сверка плана 
 
 ## Next recommended task
 
-MH-E06-08. Открыть предпросмотр черновика: типизированный IPC, ограниченная отменяемая задача Rust, компактная панель черновика и объяснения действий без изменения БД, lockfile и ФС. [Очередь задач](TASKS.md#e06-зависимости-и-совместимость)
+MH-E07. Профили, загрузки и транзакционные установки (`BUILD-03/04`, `DL`, `INST`, `PROF`, `LOCAL`): подключение реальных снимков профилей, долговечного черновика и транзакционной установки поверх `InstallPlan::verify_executable`. [Очередь задач](TASKS.md#продуктовые-задачи)
 
 ## Architecture decisions
 
@@ -65,7 +66,7 @@ MH-E06-08. Открыть предпросмотр черновика: типи�
 
 ## Validation results
 
-Пройдены 168 Rust-тестов (138 lib + 30 main, включая 14 многосценарных тестов сверки MH-E06-07; 1 тест `junction_to_another_directory_is_denied` заблокирован отсутствием `pwsh` в PATH оболочки), 45 Vitest-тестов, Clippy (`-D warnings`), ESLint (`--max-warnings 0`), rustfmt, Prettier, `tsc --noEmit`, `cargo check --locked`, сборка frontend и релизная сборка Rust Windows x64, `agent_check`, `quality_check`, `actionlint`, Gitleaks и `cargo audit --no-fetch`. Выполнены release-замеры сверки на 100 / 500 / 1 000 файлах (медианы `5,413` / `30,450` / `82,172` мс, 0 сетевых вызовов) и регрессии совместимости. Независимое ревью Q3 (`security-reviewer`) выполнено, все 8 замечаний устранены. Оболочка `just quality-critical` и `pnpm audit` заблокированы отсутствием `pwsh`/`pnpm` в PATH текущей оболочки. [Отчёт MH-E06-07](SETUP_REPORT.md#mh-e06-07)
+Выполнен полный `just quality-critical` с кодом 3 (все обязательные проверки пройдены; `e2e`, `cargo-deny` и `benchmark` — `DEFERRED`). Пройдены 174 Rust-теста (139 lib + 35 main, 0 failed, включая `junction_to_another_directory_is_denied` и 5 новых тестов предпросмотра/IPC), 52 Vitest-теста (11 файлов, 0 failed), Clippy (`-D warnings`), ESLint (`--max-warnings 0`), `rustfmt`, Prettier, `tsc --noEmit`, `cargo check --locked`, сборка Vite и релизная сборка Windows x64, `verify`, `agent-check`, `actionlint`, Gitleaks, `cargo audit --file Cargo.lock` (0 уязвимостей после патча `serde_json 1.0.157` и `serde 1.0.230`, сохранены 4 предупреждения `unmaintained`) и `pnpm audit --audit-level high` (0 уязвимостей). Проведена нативная проверка Windows WebView2 (светлая/тёмная темы, RU/EN, `480×420`, ограниченный live-сценарий Modrinth) и независимое ревью Q3 (`security-reviewer`, все 5 замечаний устранены). [Отчёт MH-E06-08](SETUP_REPORT.md#mh-e06-08)
 
 ## Known issues
 
@@ -85,4 +86,4 @@ MH-E06-08. Открыть предпросмотр черновика: типи�
 
 ## Session handoff
 
-Запусти `just context` или прочитай `docs/PROJECT_STATE.md` и `docs/TASKS.md`. Для MH-E06-08 сверь §10 (BUILD-01–02, DEP-07), контракт IPC (`API_CONTRACTS.md`) и `Resolver::preview_reconciliation` / `InstallPlan` для компактной панели черновика без записи в БД, lockfile и ФС. [Индекс ТЗ](SPEC_INDEX.md)
+Запусти `just context` или прочитай `docs/PROJECT_STATE.md` и `docs/TASKS.md`. Этап E06 закрыт. Следующий срез — декомпозиция и реализация E07 (профили, загрузки и транзакционные установки поверх `InstallPlan::verify_executable`). [Индекс ТЗ](SPEC_INDEX.md)

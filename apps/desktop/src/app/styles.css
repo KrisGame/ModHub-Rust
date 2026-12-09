@@ -516,3 +516,222 @@ button {
 .theme-form p:empty {
   display: none;
 }
+
+.project-version-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.preview-panel {
+  border: 1px solid var(--border);
+  border-radius: 0.65rem;
+  background: var(--surface);
+  margin-bottom: 0.85rem;
+}
+
+.preview-summary-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.75rem;
+  padding: 0.65rem 0.9rem;
+  min-height: 3.1rem;
+}
+
+.preview-summary-main,
+.preview-summary-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem 0.6rem;
+}
+
+.preview-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.5rem;
+  padding: 0.05rem 0.4rem;
+  border-radius: 999px;
+  background: var(--control);
+  font-size: 0.85rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.preview-status-badge {
+  padding: 0.15rem 0.5rem;
+  border-radius: 0.35rem;
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+
+.preview-status-fully_resolved {
+  background: light-dark(#daf3e7, #153c2e);
+  color: light-dark(#0e573b, #8de6c5);
+}
+
+.preview-status-partially_resolved {
+  background: light-dark(#fcf0d3, #423315);
+  color: light-dark(#764c00, #f5cf7a);
+}
+
+.preview-status-blocked {
+  background: light-dark(#fbe0e0, #4a1c1c);
+  color: light-dark(#8c1d1d, #f7a6a6);
+}
+
+.preview-recalculating,
+.preview-estimate-inline,
+.preview-muted,
+.preview-readonly-note,
+.preview-meta-note,
+.preview-empty {
+  color: var(--muted);
+  font-size: 0.88rem;
+}
+
+.preview-body {
+  border-top: 1px solid var(--border);
+  padding: 0.85rem 0.9rem;
+  display: grid;
+  gap: 0.75rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.preview-controls {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: 0.65rem;
+  min-width: 0;
+}
+
+.preview-fieldset {
+  border: 1px solid var(--border);
+  border-radius: 0.45rem;
+  padding: 0.6rem 0.75rem;
+  margin: 0;
+  display: grid;
+  gap: 0.45rem;
+  min-width: 0;
+}
+
+.preview-fieldset label {
+  display: grid;
+  gap: 0.2rem;
+  font-size: 0.86rem;
+  min-width: 0;
+}
+
+.preview-fieldset input,
+.preview-fieldset select {
+  max-width: 100%;
+  min-width: 0;
+}
+
+.preview-source-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem 0.8rem;
+}
+
+.preview-fieldset .preview-source-checks label,
+.preview-fieldset label.preview-checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.preview-section {
+  display: grid;
+  gap: 0.35rem;
+}
+
+.preview-section h3,
+.preview-section h4 {
+  margin: 0;
+  font-size: 0.95rem;
+}
+
+.preview-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.4rem;
+}
+
+.preview-list-item,
+.preview-action {
+  border: 1px solid var(--border);
+  border-radius: 0.4rem;
+  padding: 0.45rem 0.65rem;
+  display: grid;
+  gap: 0.3rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.preview-list-item {
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.preview-action-head,
+.preview-action-badges,
+.preview-action-cta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.55rem;
+}
+
+.preview-badge,
+.preview-tag,
+.preview-cause {
+  padding: 0.1rem 0.4rem;
+  border-radius: 0.3rem;
+  background: var(--control);
+  font-size: 0.8rem;
+}
+
+.preview-cause-conflict {
+  background: light-dark(#fbe0e0, #4a1c1c);
+  color: light-dark(#8c1d1d, #f7a6a6);
+}
+
+.preview-warning {
+  padding: 0.5rem 0.7rem;
+  border-radius: 0.4rem;
+  border: 1px solid light-dark(#d99b26, #8f6b1e);
+  background: light-dark(#fdf6e4, #2f2510);
+  margin: 0;
+}
+
+.preview-details summary {
+  cursor: pointer;
+  font-size: 0.84rem;
+  color: var(--muted);
+}
+
+.preview-details-list {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0.25rem 0.6rem;
+  padding: 0.4rem 0 0;
+  font-size: 0.84rem;
+}
+
+.preview-details-list dt {
+  color: var(--muted);
+}
+
+.preview-details-list dd {
+  margin: 0;
+  word-break: break-word;
+}

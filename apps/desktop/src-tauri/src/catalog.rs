@@ -336,6 +336,31 @@ impl Catalog {
         }
     }
 
+    pub(crate) fn preview_providers(&self) -> Vec<Arc<dyn ContentProvider>> {
+        self.providers
+            .iter()
+            .filter_map(|(_, provider)| provider.as_ref().ok().cloned())
+            .collect()
+    }
+
+    pub(crate) fn preview_memberships(&self) -> Vec<Membership> {
+        let latest = {
+            let queue = self.inbox.queue.lock().unwrap();
+            queue.latest.clone()
+        };
+        let Some(work) = latest else {
+            return Vec::new();
+        };
+        if work.cancel.is_cancelled() || tokio::time::Instant::now() >= work.metadata_deadline {
+            return Vec::new();
+        }
+        let guard = work.matching.lock().unwrap();
+        guard
+            .as_ref()
+            .map(|matching| matching.published.clone())
+            .unwrap_or_default()
+    }
+
     pub(crate) async fn shutdown(&self) {
         self.closed.cancel();
         self.categories_slot.close();

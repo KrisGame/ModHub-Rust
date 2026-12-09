@@ -17,6 +17,7 @@ import {
 } from "./ProjectRelationships";
 import { ProjectVersions } from "./ProjectVersions";
 import { useProjectSource, useProjectSupplement } from "./project-view";
+import type { DraftSelection } from "./draft-preview";
 
 const linkLabels = {
   website: "projectWebsite",
@@ -30,9 +31,13 @@ const linkLabels = {
 export default function ProjectPage({
   card,
   onBack,
+  onAddToDraft,
+  draftProjectKeys,
 }: {
   card: CatalogCard;
   onBack: () => void;
+  onAddToDraft?: (item: DraftSelection) => void;
+  draftProjectKeys?: ReadonlySet<string>;
 }) {
   const t = useTranslate();
   const [selection, setSelection] = useState({
@@ -85,6 +90,8 @@ export default function ProjectPage({
           <SourceProject
             listing={listing}
             activation={listing === active ? selection.activation : null}
+            onAddToDraft={onAddToDraft}
+            inDraft={draftProjectKeys?.has(sourceIdKey(listing.id)) ?? false}
           />
         </div>
       ))}
@@ -95,9 +102,13 @@ export default function ProjectPage({
 export function SourceProject({
   listing,
   activation = 0,
+  onAddToDraft,
+  inDraft = false,
 }: {
   listing: Card;
   activation?: number | null;
+  onAddToDraft?: (item: DraftSelection) => void;
+  inDraft?: boolean;
 }) {
   const t = useTranslate();
   const [tab, setTab] = useState<"overview" | "versions" | "gallery">(
@@ -183,6 +194,24 @@ export function SourceProject({
                 }}
                 selectedFile={file}
                 selectFile={setFile}
+                inDraft={inDraft}
+                onAddToDraft={
+                  onAddToDraft
+                    ? ({ version: selectedVersion, file: selectedFileObj }) =>
+                        onAddToDraft({
+                          project: listing.id,
+                          version: selectedVersion.id,
+                          file: selectedFileObj ? selectedFileObj.id : null,
+                          kind: project.kind ?? null,
+                          title: project.title,
+                          versionLabel:
+                            selectedVersion.name ??
+                            selectedVersion.number ??
+                            String(selectedVersion.id.id),
+                          filename: selectedFileObj?.filename ?? null,
+                        })
+                    : undefined
+                }
               />
             </div>
           )}

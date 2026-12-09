@@ -1,6 +1,10 @@
 import { useTranslate } from "../shared/i18n/LocaleProvider";
 import { loaders, sourceIdKey } from "../shared/ipc/catalog";
-import type { DeclaredDependency, ProjectVersion } from "../shared/ipc/project";
+import type {
+  DeclaredDependency,
+  ProjectFile,
+  ProjectVersion,
+} from "../shared/ipc/project";
 import { ErrorState, LoadingState } from "../shared/ui/RequestStatus";
 import { ProjectDescription, ProjectLink } from "./ProjectDescription";
 import { RelationshipList } from "./ProjectRelationships";
@@ -34,6 +38,8 @@ export function ProjectVersions({
   selectVersion,
   selectedFile,
   selectFile,
+  onAddToDraft,
+  inDraft,
 }: {
   view: string;
   lastOffset: { current: number };
@@ -47,6 +53,11 @@ export function ProjectVersions({
   selectVersion: (version: ProjectVersion) => void;
   selectedFile: string | undefined;
   selectFile: (value: string) => void;
+  onAddToDraft?: (payload: {
+    version: ProjectVersion;
+    file: ProjectFile | undefined;
+  }) => void;
+  inDraft?: boolean;
 }) {
   const t = useTranslate();
   const {
@@ -171,6 +182,8 @@ export function ProjectVersions({
           version={current}
           selected={selectedFile}
           setSelected={selectFile}
+          onAddToDraft={onAddToDraft}
+          inDraft={inDraft}
         />
       )}
     </>
@@ -182,11 +195,18 @@ function VersionFiles({
   version,
   selected,
   setSelected,
+  onAddToDraft,
+  inDraft,
 }: {
   view: string;
   version: ProjectVersion;
   selected: string | undefined;
   setSelected: (id: string) => void;
+  onAddToDraft?: (payload: {
+    version: ProjectVersion;
+    file: ProjectFile | undefined;
+  }) => void;
+  inDraft?: boolean;
 }) {
   const t = useTranslate();
   const { result, retry } = useProjectFiles(view, version.id);
@@ -199,7 +219,14 @@ function VersionFiles({
     : undefined;
   return (
     <section className="project-version-details">
-      <h3>{version.name ?? version.number ?? String(version.id.id)}</h3>
+      <div className="project-version-header">
+        <h3>{version.name ?? version.number ?? String(version.id.id)}</h3>
+        {onAddToDraft && (
+          <button type="button" onClick={() => onAddToDraft({ version, file })}>
+            {t(inDraft ? "previewInDraft" : "previewAddToDraft")}
+          </button>
+        )}
+      </div>
       {date && !Number.isNaN(date.valueOf()) && (
         <time dateTime={date.toISOString()}>
           {date.toLocaleDateString(document.documentElement.lang)}

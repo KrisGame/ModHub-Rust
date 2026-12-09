@@ -27,6 +27,8 @@ import {
 import type { SearchState } from "./catalog-state";
 import { CatalogFilters, sourceName } from "./CatalogFilters";
 import { CatalogResults } from "./CatalogResults";
+import { InstallationPreviewPanel } from "./InstallationPreviewPanel";
+import { useDraftPreview } from "./draft-preview";
 import { catalogViews } from "./catalog-layout";
 import type { CatalogCard, CatalogView } from "./catalog-layout";
 import type { Card } from "../shared/ipc/catalog";
@@ -47,6 +49,10 @@ export function CatalogPage({ visible }: { visible: boolean }) {
   const [state, setState] = useState<SearchState>();
   const [view, setView] = useState<CatalogView>("grid");
   const [opened, setOpened] = useState<string>();
+  const draftModel = useDraftPreview();
+  const draftProjectKeys = new Set(
+    draftModel.draft.selections.map((item) => sourceIdKey(item.project)),
+  );
   const savedScroll = useRef<number>(undefined);
   const focusOnReturn = useRef<HTMLButtonElement>(undefined);
   const project =
@@ -325,10 +331,16 @@ export function CatalogPage({ visible }: { visible: boolean }) {
   );
   return (
     <>
+      <InstallationPreviewPanel model={draftModel} />
       {catalog}
       {project && (
         <Suspense fallback={<LoadingState label={t("projectLoading")} />}>
-          <ProjectPage card={project} onBack={() => setOpened(undefined)} />
+          <ProjectPage
+            card={project}
+            onBack={() => setOpened(undefined)}
+            onAddToDraft={draftModel.addSelection}
+            draftProjectKeys={draftProjectKeys}
+          />
         </Suspense>
       )}
     </>

@@ -17,6 +17,9 @@
     "allow-start-project-view",
     "allow-close-project-view",
     "allow-open-project-link",
+    "allow-preview-installation",
+    "allow-cancel-installation-preview",
+    "allow-verify-preview-freshness",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]

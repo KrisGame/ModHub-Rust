@@ -16,6 +16,9 @@ fn main() {
             "start_project_view",
             "close_project_view",
             "open_project_link",
+            "preview_installation",
+            "cancel_installation_preview",
+            "verify_preview_freshness",
         ]));
     tauri_build::try_build(attributes).expect("failed to configure the ModHub application");
 }
