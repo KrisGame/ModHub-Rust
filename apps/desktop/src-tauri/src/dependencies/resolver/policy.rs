@@ -34,6 +34,8 @@ pub struct InstallationPolicy {
     pub preferred_source: Option<Source>,
     /// Applies to unpinned project dependencies and root alternatives with confirmed membership.
     pub allow_source_alternatives: bool,
+    /// Keep already-installed compatible files unless the user policy explicitly requests replacement.
+    pub replace_compatible_installed: bool,
 }
 
 impl InstallationPolicy {

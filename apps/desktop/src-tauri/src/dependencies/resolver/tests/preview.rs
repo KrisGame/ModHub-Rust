@@ -239,7 +239,7 @@ fn loader_change_recomputes_compatibility_and_revision() {
 }
 
 #[test]
-fn cancelled_requests_and_nonempty_inventories_do_not_publish_a_plan() {
+fn cancelled_requests_and_invalid_installed_entries_do_not_publish_a_plan() {
     let fixture = Fixture::new([details("a", "a1", 1, vec![])]);
     let roots = [root("a", "a1")];
     let cancel = CancellationToken::new();
@@ -248,17 +248,41 @@ fn cancelled_requests_and_nonempty_inventories_do_not_publish_a_plan() {
         preview(&fixture, request(&roots), &inputs(&fixture), cancel),
         Err(SourceError::Cancelled)
     );
-    let installed = [Selection {
-        file: Some(fixture.versions[&version("a1")].files[0].id.clone()),
+    let invalid_installed = [Selection {
+        file: None,
         ..roots[0].clone()
     }];
-    let inputs = Inputs {
-        installed: &installed,
+    let invalid_inputs = Inputs {
+        installed: &invalid_installed,
         ..inputs(&fixture)
     };
     assert_eq!(
-        preview(&fixture, request(&roots), &inputs, CancellationToken::new()),
+        preview(
+            &fixture,
+            request(&roots),
+            &invalid_inputs,
+            CancellationToken::new(),
+        ),
         Err(SourceError::InvalidRequest)
     );
     assert!(fixture.detail_reads.lock().unwrap().is_empty());
+
+    let valid_installed = [Selection {
+        file: Some(fixture.versions[&version("a1")].files[0].id.clone()),
+        ..roots[0].clone()
+    }];
+    let valid_inputs = Inputs {
+        installed: &valid_installed,
+        ..inputs(&fixture)
+    };
+    let kept = preview(
+        &fixture,
+        request(&roots),
+        &valid_inputs,
+        CancellationToken::new(),
+    )
+    .unwrap();
+    assert_eq!(kept.status(), PlanStatus::FullyResolved);
+    assert_eq!(kept.files()[0].action, FileAction::Keep);
+    assert_eq!(kept.download_estimate(), DownloadEstimate::default());
 }

@@ -19,6 +19,65 @@ pub enum Verdict {
     Unsupported,
 }
 
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum VersionOrderUncertainty {
+    MissingVersionNumber,
+    UnsupportedFormat,
+    EquivalentPrecedence,
+    UnsupportedLoaderScheme,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum VersionOrder {
+    Upgrade,
+    Downgrade,
+    Same,
+    Indeterminate(VersionOrderUncertainty),
+}
+
+/// Compare two version strings under the active loader's supported version semantics.
+/// Never falls back to lexicographical string ordering.
+pub fn compare_versions(
+    loader: &crate::providers::Loader,
+    from: Option<&str>,
+    to: Option<&str>,
+) -> VersionOrder {
+    let Some(from) = from.map(str::trim).filter(|value| !value.is_empty()) else {
+        return VersionOrder::Indeterminate(VersionOrderUncertainty::MissingVersionNumber);
+    };
+    let Some(to) = to.map(str::trim).filter(|value| !value.is_empty()) else {
+        return VersionOrder::Indeterminate(VersionOrderUncertainty::MissingVersionNumber);
+    };
+    if from.len() > 1024 || to.len() > 1024 {
+        return VersionOrder::Indeterminate(VersionOrderUncertainty::UnsupportedFormat);
+    }
+    if from == to {
+        return VersionOrder::Same;
+    }
+    let ordering = match loader {
+        crate::providers::Loader::Fabric | crate::providers::Loader::Quilt => {
+            let (Some(a), Some(b)) = (Semantic::parse(from), Semantic::parse(to)) else {
+                return VersionOrder::Indeterminate(VersionOrderUncertainty::UnsupportedFormat);
+            };
+            a.cmp(&b)
+        }
+        crate::providers::Loader::Forge | crate::providers::Loader::NeoForge => {
+            let Some(order) = maven_cmp(from, to) else {
+                return VersionOrder::Indeterminate(VersionOrderUncertainty::UnsupportedFormat);
+            };
+            order
+        }
+        crate::providers::Loader::Other(_) => {
+            return VersionOrder::Indeterminate(VersionOrderUncertainty::UnsupportedLoaderScheme);
+        }
+    };
+    match ordering {
+        Less => VersionOrder::Upgrade,
+        Greater => VersionOrder::Downgrade,
+        Equal => VersionOrder::Indeterminate(VersionOrderUncertainty::EquivalentPrecedence),
+    }
+}
+
 fn token(value: &str) -> bool {
     !value.is_empty()
         && value.bytes().any(|byte| byte.is_ascii_alphanumeric())
@@ -108,7 +167,12 @@ struct Semantic<'a> {
 impl<'a> Semantic<'a> {
     fn parse(value: &'a str) -> Option<Self> {
         let value = match value.split_once('+') {
-            Some((base, _)) => base,
+            Some((base, build)) => {
+                if build.is_empty() || !identifiers(build) {
+                    return None;
+                }
+                base
+            }
             None => value,
         };
         let (base, pre) = value
@@ -292,7 +356,11 @@ fn in_prefix(value: &Semantic<'_>, lower: &Semantic<'_>, prefix: usize) -> bool 
 // Maven's common numeric/qualified form. Other separators, qualifier layouts
 // and arbitrary Maven tokens are left unknown instead of using SemVer order.
 fn maven_version(value: &str) -> Option<(Vec<u64>, (i8, u64))> {
-    let (base, qualifier) = value.split_once('-').unwrap_or((value, ""));
+    let (base, qualifier) = match value.split_once('-') {
+        Some((_, "")) => return None,
+        Some((base, qualifier)) => (base, qualifier),
+        None => (value, ""),
+    };
     let qualifier = qualifier.to_ascii_lowercase();
     let (name, number) = qualifier.split_at(
         qualifier

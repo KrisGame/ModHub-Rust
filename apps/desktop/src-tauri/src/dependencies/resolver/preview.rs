@@ -1,24 +1,32 @@
-//! Read-only installation preview for a new build.
+//! Read-only installation preview and installed-state reconciliation.
 
 use std::collections::BTreeSet;
 
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::alternatives;
 pub use super::alternatives::{Alternative, AlternativeChange, AlternativeSearch, ManualDownload};
-pub use super::policy::{ChannelPolicy, InstallationPolicy, ManualReason, RelationshipChoice};
-use super::{
-    Metadata, Resolution, ResolveRequest, Resolver,
-    compatibility::bounded_inputs,
-    policy::{PolicyContext, manual_route},
+pub use super::freshness::{
+    ActionConfirmation, ActionFingerprint, ConfirmationReason, ConfirmationRejection,
+    ConfirmationRequirement, ConfirmationToken, FreshnessCheck, FreshnessSnapshot,
+    RejectedConfirmation, SnapshotFingerprint, StaleReason, compute_freshness_snapshot,
 };
+pub use super::policy::{ChannelPolicy, InstallationPolicy, ManualReason, RelationshipChoice};
+pub use super::reconcile::{
+    ActionCause, ConflictReason, CoverageGap, CoverageGapReason, DependentImpact, DependentKind,
+    InstalledArtifactRef, InstalledOrigin, InstalledRecord, InstalledSnapshot, OrphanSuggestion,
+    PinMode, ProposedAction, ReconciledAction, ReconciledActionKind, ReconciliationRequest,
+    RemovalRequest, RemoveReason, ReplaceReason, ReverseDependencyCoverage,
+    ReverseDependencyImpact,
+};
+use super::{ResolveRequest, Resolver, policy::manual_route, reconcile};
+pub use crate::dependencies::compatibility::versions::{VersionOrder, VersionOrderUncertainty};
 use crate::{
     dependencies::{
-        compatibility::{Environment, GraphAssessment, Inputs, State},
-        graph::{DependencyGraph, EdgeId, EdgeRole, NodeId, Selection},
+        compatibility::{Environment, GraphAssessment, Inputs},
+        graph::{DependencyGraph, EdgeId, NodeId, Selection},
     },
-    providers::{DownloadAccess, File, SourceError, with_cancellation},
+    providers::{File, SourceError},
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -31,9 +39,16 @@ pub enum PlanStatus {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FileAction {
     Add,
+    Keep,
+    Upgrade,
+    Downgrade,
+    Replace,
+    Remove,
     Manual {
         reason: ManualReason,
     },
+    RequiresConfirmation,
+    Conflict,
     /// The snapshot cannot supply this file as a new installation.
     Unavailable,
 }
@@ -84,9 +99,55 @@ pub struct InstallPlan {
     relationship_choices: BTreeSet<RelationshipChoice>,
     alternative_search: AlternativeSearch,
     alternatives: Vec<Alternative>,
+    freshness: FreshnessSnapshot,
+    actions: Vec<ReconciledAction>,
+    rejected_confirmations: Vec<RejectedConfirmation>,
+    orphan_suggestions: Vec<OrphanSuggestion>,
+    reverse_coverage: ReverseDependencyCoverage,
 }
 
 impl InstallPlan {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn from_reconciliation(
+        revision: Uuid,
+        environment: Environment,
+        selections: Vec<Selection>,
+        graph: DependencyGraph,
+        compatibility: GraphAssessment,
+        files: Vec<PlannedFile>,
+        estimate: DownloadEstimate,
+        status: PlanStatus,
+        policy: InstallationPolicy,
+        relationship_choices: BTreeSet<RelationshipChoice>,
+        alternative_search: AlternativeSearch,
+        alternatives: Vec<Alternative>,
+        freshness: FreshnessSnapshot,
+        actions: Vec<ReconciledAction>,
+        rejected_confirmations: Vec<RejectedConfirmation>,
+        orphan_suggestions: Vec<OrphanSuggestion>,
+        reverse_coverage: ReverseDependencyCoverage,
+    ) -> Self {
+        Self {
+            revision,
+            environment,
+            selections,
+            graph,
+            compatibility,
+            files,
+            estimate,
+            status,
+            policy,
+            relationship_choices,
+            alternative_search,
+            alternatives,
+            freshness,
+            actions,
+            rejected_confirmations,
+            orphan_suggestions,
+            reverse_coverage,
+        }
+    }
+
     pub fn revision(&self) -> Uuid {
         self.revision
     }
@@ -134,11 +195,102 @@ impl InstallPlan {
     pub fn status(&self) -> PlanStatus {
         self.status
     }
+
+    pub fn freshness(&self) -> &FreshnessSnapshot {
+        &self.freshness
+    }
+
+    pub fn actions(&self) -> &[ReconciledAction] {
+        &self.actions
+    }
+
+    /// Unconfirmed action requirements that must be explicitly confirmed for
+    /// this plan's exact revision and snapshot before execution.
+    pub fn confirmation_requirements(&self) -> Vec<&ConfirmationRequirement> {
+        self.actions
+            .iter()
+            .filter(|action| {
+                matches!(
+                    action.kind,
+                    ReconciledActionKind::RequiresConfirmation { .. }
+                ) && !action.confirmed
+            })
+            .filter_map(|action| action.confirmation.as_ref())
+            .collect()
+    }
+
+    pub fn rejected_confirmations(&self) -> &[RejectedConfirmation] {
+        &self.rejected_confirmations
+    }
+
+    pub fn orphan_suggestions(&self) -> &[OrphanSuggestion] {
+        &self.orphan_suggestions
+    }
+
+    pub fn reverse_coverage(&self) -> ReverseDependencyCoverage {
+        self.reverse_coverage
+    }
+
+    /// Verify that this plan still matches the current revision, profile revision,
+    /// and normalized input snapshot.
+    pub fn verify_freshness(&self, current: &FreshnessSnapshot) -> FreshnessCheck {
+        let mut reasons = Vec::new();
+        if self.freshness.revision != current.revision {
+            reasons.push(StaleReason::RevisionMismatch {
+                expected: self.freshness.revision,
+                actual: current.revision,
+            });
+        }
+        if self.freshness.profile_revision != current.profile_revision {
+            reasons.push(StaleReason::ProfileRevisionMismatch {
+                expected: self.freshness.profile_revision,
+                actual: current.profile_revision,
+            });
+        }
+        if self.freshness.snapshot_fingerprint != current.snapshot_fingerprint {
+            reasons.push(StaleReason::InputsChanged {
+                expected: self.freshness.snapshot_fingerprint.clone(),
+                actual: current.snapshot_fingerprint.clone(),
+            });
+        }
+        if reasons.is_empty() {
+            FreshnessCheck::Fresh
+        } else {
+            FreshnessCheck::Stale(reasons)
+        }
+    }
+
+    /// Pre-execution gate for future transactional installers (E07): checks plan
+    /// freshness against the live snapshot and ensures all confirmations are valid
+    /// and the plan is not blocked.
+    pub fn verify_executable(&self, current: &FreshnessSnapshot) -> FreshnessCheck {
+        let mut reasons = match self.verify_freshness(current) {
+            FreshnessCheck::Fresh => Vec::new(),
+            FreshnessCheck::Stale(reasons) => reasons,
+        };
+        let missing = self.confirmation_requirements().len();
+        if missing > 0 {
+            reasons.push(StaleReason::MissingConfirmations { count: missing });
+        }
+        if !self.rejected_confirmations.is_empty() {
+            reasons.push(StaleReason::RejectedConfirmations {
+                count: self.rejected_confirmations.len(),
+            });
+        }
+        if self.status == PlanStatus::Blocked {
+            reasons.push(StaleReason::PlanBlocked);
+        }
+        if reasons.is_empty() {
+            FreshnessCheck::Fresh
+        } else {
+            FreshnessCheck::Stale(reasons)
+        }
+    }
 }
 
 impl Resolver<'_> {
-    /// Preview additions to an empty build using the registered sources and
-    /// their per-file access decisions. The caller owns revision invalidation.
+    /// Preview installation or reconciliation against `inputs.installed` using
+    /// the registered sources and their per-file access decisions.
     pub async fn preview_installation(
         &self,
         request: ResolveRequest<'_>,
@@ -163,146 +315,28 @@ impl Resolver<'_> {
         relationship_choices: &BTreeSet<RelationshipChoice>,
         cancel: CancellationToken,
     ) -> Result<InstallPlan, SourceError> {
-        if !inputs.installed.is_empty()
-            || request.roots.is_empty()
-            || request.roots.len() > self.limits.nodes
-            || request.memberships.len() > super::MAX_MEMBERSHIPS
-            || relationship_choices.len() > 64
-            || !bounded_inputs(inputs)
-        {
-            return Err(SourceError::InvalidRequest);
-        }
-        let environment = Environment {
-            game_version: request.game_version.clone(),
-            loader: request.loader.clone(),
-            loader_version: inputs.loader_version.clone(),
-            java_version: inputs.java_version.clone(),
-            side: inputs.side,
+        let snapshot = InstalledSnapshot::default();
+        let reconciliation = ReconciliationRequest {
+            policy,
+            relationship_choices,
+            snapshot: &snapshot,
+            removals: &[],
+            confirmations: &[],
         };
-        let policy_context = PolicyContext {
-            settings: policy,
-            choices: relationship_choices,
-            forced: None,
-        };
-        with_cancellation(&cancel, async {
-            let _slot = self
-                .operations
-                .acquire()
-                .await
-                .expect("resolver owns semaphore");
-            let mut metadata =
-                Metadata::new(&self.providers, self.limits, cancel.child_token(), true);
-            let resolution = self
-                .solve(
-                    &request,
-                    Some((inputs, &environment)),
-                    &mut metadata,
-                    Some(policy_context),
-                    self.limits.passes,
-                )
-                .await?;
-            let (alternatives, search) = alternatives::search(
-                self,
-                &request,
-                (inputs, &environment),
-                &mut metadata,
-                &resolution,
-                policy_context,
-            )
-            .await?;
-            let mut plan = build_plan(resolution, &metadata, environment, request.roots)?;
-            plan.policy = policy.clone();
-            plan.relationship_choices = relationship_choices.clone();
-            plan.alternatives = alternatives;
-            plan.alternative_search = search;
-            if cancel.is_cancelled() {
-                return Err(SourceError::Cancelled);
-            }
-            Ok(plan)
-        })
-        .await
-    }
-}
-
-fn build_plan(
-    result: Resolution,
-    metadata: &Metadata<'_>,
-    environment: Environment,
-    selections: &[Selection],
-) -> Result<InstallPlan, SourceError> {
-    let graph = result.graph;
-    let compatibility = result
-        .compatibility
-        .expect("compatibility inputs supply an assessment");
-    let roots: BTreeSet<_> = graph.roots.iter().copied().collect();
-    let mut required_by = vec![Vec::new(); graph.nodes.len()];
-    for (id, edge) in graph.edges.iter().enumerate() {
-        if (edge.role == EdgeRole::Required || edge.selected_by_user)
-            && let Some(target) = edge.to
-        {
-            required_by[target].push(id);
-        }
+        self.preview_reconciliation(request, inputs, &reconciliation, cancel)
+            .await
     }
 
-    let mut estimate = DownloadEstimate::default();
-    let mut files = Vec::with_capacity(graph.nodes.len());
-    for (node, required_by) in required_by.into_iter().enumerate() {
-        let file = metadata
-            .cached_file(&graph.nodes[node].file)
-            .ok_or(SourceError::InvalidResponse)?
-            .clone();
-        let action = if matches!(file.download, DownloadAccess::Direct { .. }) {
-            estimate.files += 1;
-            match file.size_bytes {
-                Some(bytes) => estimate.known_bytes += u128::from(bytes),
-                None => estimate.unknown_sizes += 1,
-            }
-            FileAction::Add
-        } else if let Some((_, reason)) = manual_route(&file) {
-            FileAction::Manual { reason }
-        } else {
-            FileAction::Unavailable
-        };
-        files.push(PlannedFile {
-            node,
-            file,
-            action,
-            selected_by_user: roots.contains(&node),
-            required_by,
-        });
+    /// Preview reconciliation against an explicit read-only lockfile and profile
+    /// snapshot, enforcing pin/manual/unknown protections, reverse dependency
+    /// checks, and revision-scoped per-action confirmations.
+    pub async fn preview_reconciliation(
+        &self,
+        request: ResolveRequest<'_>,
+        inputs: &Inputs<'_>,
+        reconciliation: &ReconciliationRequest<'_>,
+        cancel: CancellationToken,
+    ) -> Result<InstallPlan, SourceError> {
+        reconcile::execute_reconciliation(self, request, inputs, reconciliation, cancel).await
     }
-
-    let has_manual = files
-        .iter()
-        .any(|entry| matches!(entry.action, FileAction::Manual { .. }));
-    let status =
-        if compatibility.state == State::Incompatible || (estimate.files == 0 && !has_manual) {
-            PlanStatus::Blocked
-        } else if compatibility.state == State::CompatibleMetadata
-            && graph.is_complete()
-            && estimate.files == files.len()
-        {
-            PlanStatus::FullyResolved
-        } else {
-            PlanStatus::PartiallyResolved
-        };
-    Ok(InstallPlan {
-        revision: result.revision,
-        environment,
-        selections: selections
-            .iter()
-            .cloned()
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect(),
-        graph,
-        compatibility,
-        files,
-        estimate,
-        status,
-        policy: InstallationPolicy::default(),
-        relationship_choices: BTreeSet::new(),
-        alternative_search: AlternativeSearch::default(),
-        alternatives: Vec::new(),
-    })
 }

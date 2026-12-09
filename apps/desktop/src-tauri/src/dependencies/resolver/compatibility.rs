@@ -289,12 +289,7 @@ impl Pass<'_, '_, '_> {
             }
             if !self.has_download_route(file)
                 && file.id.version.0.source() != Source::Local
-                && !self.context.is_some_and(|(inputs, _)| {
-                    inputs
-                        .installed
-                        .iter()
-                        .any(|installed| installed.file.as_ref() == Some(&file.id))
-                })
+                && !self.installed_file_ids.contains(&file.id)
             {
                 unavailable.get_or_insert_with(|| {
                     if self.policy.is_some() {
@@ -443,11 +438,15 @@ impl Pass<'_, '_, '_> {
                     Some(Artifact::File(file)) => &file.version,
                     None => continue,
                 };
-                self.metadata
-                    .details(version)
-                    .await
-                    .ok()
-                    .and_then(|details| self.identity(&details.version.project).ok())
+                if self.check_source_policy(version.0.source()).is_err() {
+                    None
+                } else {
+                    self.metadata
+                        .details(version)
+                        .await
+                        .ok()
+                        .and_then(|details| self.identity(&details.version.project).ok())
+                }
             };
             if let Some(identity) = identity {
                 groups.entry(identity).or_default().push(id);

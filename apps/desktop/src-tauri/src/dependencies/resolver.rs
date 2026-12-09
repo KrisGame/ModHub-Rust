@@ -3,9 +3,11 @@
 
 mod alternatives;
 mod compatibility;
+mod freshness;
 mod metadata;
 mod policy;
 pub mod preview;
+mod reconcile;
 #[cfg(test)]
 mod tests;
 
@@ -311,6 +313,9 @@ struct Pass<'a, 'r, 'p> {
     observations: BTreeMap<&'r ProjectId, Vec<&'r DependencyObservation>>,
     identities: BTreeMap<&'r ProjectId, Option<CanonicalProjectId>>,
     preferred_versions: BTreeSet<crate::providers::VersionId>,
+    installed_files: BTreeSet<(&'a ProjectId, &'a FileId)>,
+    installed_file_ids: BTreeSet<&'a FileId>,
+    installed_versions: BTreeSet<(&'a ProjectId, &'a crate::providers::VersionId)>,
     context: Option<(&'a Inputs<'a>, &'a Environment)>,
     policy: Option<PolicyContext<'a>>,
 }
@@ -358,9 +363,40 @@ impl<'a, 'r, 'p> Pass<'a, 'r, 'p> {
                     })
                 })
                 .collect(),
+            installed_files: context
+                .into_iter()
+                .flat_map(|(inputs, _)| {
+                    inputs
+                        .installed
+                        .iter()
+                        .filter_map(|entry| entry.file.as_ref().map(|file| (&entry.project, file)))
+                })
+                .collect(),
+            installed_file_ids: context
+                .into_iter()
+                .flat_map(|(inputs, _)| {
+                    inputs
+                        .installed
+                        .iter()
+                        .filter_map(|entry| entry.file.as_ref())
+                })
+                .collect(),
+            installed_versions: context
+                .into_iter()
+                .flat_map(|(inputs, _)| {
+                    inputs
+                        .installed
+                        .iter()
+                        .map(|entry| (&entry.project, &entry.version))
+                })
+                .collect(),
             context,
             policy,
         }
+    }
+
+    pub(super) fn is_installed_file(&self, project: &ProjectId, file: &FileId) -> bool {
+        self.installed_files.contains(&(project, file))
     }
 
     fn identity(&self, project: &ProjectId) -> Result<ProjectIdentity, Problem> {
@@ -519,7 +555,15 @@ impl<'a, 'r, 'p> Pass<'a, 'r, 'p> {
         if details.version.project != selection.project {
             return Err(Problem::AmbiguousIdentity);
         }
-        self.check_policy(&details.version)?;
+        let may_match_installed = match &selection.file {
+            Some(file) => self.is_installed_file(&selection.project, file),
+            None => self
+                .installed_versions
+                .contains(&(&selection.project, &selection.version)),
+        };
+        if !may_match_installed {
+            self.check_policy(&details.version)?;
+        }
         if self.context.is_some() {
             self.check_version_compatibility(&details.version)?;
         } else {
@@ -531,13 +575,12 @@ impl<'a, 'r, 'p> Pass<'a, 'r, 'p> {
         } else {
             choose_file(&details.files, selection.file.as_ref(), filename)?
         };
+        if may_match_installed && !self.is_installed_file(&selection.project, &file.id) {
+            self.check_policy(&details.version)?;
+        }
         if !self.has_download_route(file)
             && selection.project.0.source() != Source::Local
-            && !self.context.is_some_and(|(inputs, _)| {
-                inputs.installed.iter().any(|entry| {
-                    entry.project == selection.project && entry.file.as_ref() == Some(&file.id)
-                })
-            })
+            && !self.is_installed_file(&selection.project, &file.id)
         {
             return Err(Problem::FileUnavailable);
         }

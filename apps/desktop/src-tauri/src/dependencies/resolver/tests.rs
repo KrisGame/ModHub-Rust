@@ -13,6 +13,7 @@ use crate::{matching::catalog::CatalogMatching, providers::*};
 mod compatibility;
 mod policy;
 mod preview;
+mod reconcile;
 
 fn key(value: &str) -> ExternalKey {
     value.to_owned().try_into().unwrap()
