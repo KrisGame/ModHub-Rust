@@ -88,6 +88,14 @@ const errorDetails = {
     message_key: "error.profile_storage_failed",
     retryable: false,
   },
+  DRAFT_STORAGE_FAILED: {
+    message_key: "error.draft_storage_failed",
+    retryable: false,
+  },
+  INVALID_DRAFT_RESPONSE: {
+    message_key: "error.invalid_draft_response",
+    retryable: false,
+  },
   INVALID_PROFILE_RESPONSE: {
     message_key: "error.invalid_profile_response",
     retryable: false,
@@ -165,7 +173,8 @@ export function parseNativeAppError(value: unknown): AppError | undefined {
       code === "PROFILE_LOCKED" ||
       code === "PROFILE_REVISION_MISMATCH" ||
       code === "PROFILE_INVALID_STATE" ||
-      code === "PROFILE_STORAGE_FAILED") &&
+      code === "PROFILE_STORAGE_FAILED" ||
+      code === "DRAFT_STORAGE_FAILED") &&
     value.message_key === errorDetails[code].message_key &&
     value.retryable === errorDetails[code].retryable &&
     isRecord(value.params) &&

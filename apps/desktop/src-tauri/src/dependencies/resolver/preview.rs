@@ -9,7 +9,8 @@ pub use super::alternatives::{Alternative, AlternativeChange, AlternativeSearch,
 pub use super::freshness::{
     ActionConfirmation, ActionFingerprint, ConfirmationReason, ConfirmationRejection,
     ConfirmationRequirement, ConfirmationToken, FreshnessCheck, FreshnessSnapshot,
-    RejectedConfirmation, SnapshotFingerprint, StaleReason, compute_freshness_snapshot,
+    RejectedConfirmation, SnapshotFingerprint, SnapshotIntegrity, StaleReason,
+    compute_freshness_snapshot, compute_freshness_snapshot_with_state_digest,
 };
 pub use super::policy::{ChannelPolicy, InstallationPolicy, ManualReason, RelationshipChoice};
 pub use super::reconcile::{
@@ -104,6 +105,7 @@ pub struct InstallPlan {
     rejected_confirmations: Vec<RejectedConfirmation>,
     orphan_suggestions: Vec<OrphanSuggestion>,
     reverse_coverage: ReverseDependencyCoverage,
+    snapshot_integrity: SnapshotIntegrity,
 }
 
 impl InstallPlan {
@@ -126,6 +128,7 @@ impl InstallPlan {
         rejected_confirmations: Vec<RejectedConfirmation>,
         orphan_suggestions: Vec<OrphanSuggestion>,
         reverse_coverage: ReverseDependencyCoverage,
+        snapshot_integrity: SnapshotIntegrity,
     ) -> Self {
         Self {
             revision,
@@ -145,6 +148,7 @@ impl InstallPlan {
             rejected_confirmations,
             orphan_suggestions,
             reverse_coverage,
+            snapshot_integrity,
         }
     }
 
@@ -231,6 +235,20 @@ impl InstallPlan {
         self.reverse_coverage
     }
 
+    pub fn snapshot_integrity(&self) -> SnapshotIntegrity {
+        self.snapshot_integrity
+    }
+
+    /// Marks this plan as stale/incomplete/blocked when post-resolution consistency
+    /// checks detect that the profile, lockfile, or game directory changed
+    /// while the plan was being calculated.
+    pub fn with_concurrent_change(mut self) -> Self {
+        self.snapshot_integrity.stale = true;
+        self.snapshot_integrity.complete = false;
+        self.status = PlanStatus::Blocked;
+        self
+    }
+
     /// Verify that this plan still matches the current revision, profile revision,
     /// and normalized input snapshot.
     pub fn verify_freshness(&self, current: &FreshnessSnapshot) -> FreshnessCheck {
@@ -253,6 +271,12 @@ impl InstallPlan {
                 actual: current.snapshot_fingerprint.clone(),
             });
         }
+        if !self.snapshot_integrity.complete {
+            reasons.push(StaleReason::IncompleteSnapshot);
+        }
+        if self.snapshot_integrity.stale {
+            reasons.push(StaleReason::ConcurrentModification);
+        }
         if reasons.is_empty() {
             FreshnessCheck::Fresh
         } else {
@@ -261,8 +285,9 @@ impl InstallPlan {
     }
 
     /// Pre-execution gate for future transactional installers (E07): checks plan
-    /// freshness against the live snapshot and ensures all confirmations are valid
-    /// and the plan is not blocked.
+    /// freshness against the live snapshot and ensures all confirmations are valid,
+    /// the dependency graph is complete, no required artifacts are unavailable,
+    /// snapshot integrity is intact, and the plan is not blocked.
     pub fn verify_executable(&self, current: &FreshnessSnapshot) -> FreshnessCheck {
         let mut reasons = match self.verify_freshness(current) {
             FreshnessCheck::Fresh => Vec::new(),
@@ -279,6 +304,19 @@ impl InstallPlan {
         }
         if self.status == PlanStatus::Blocked {
             reasons.push(StaleReason::PlanBlocked);
+        }
+        if !self.graph.is_complete() {
+            reasons.push(StaleReason::IncompleteGraph);
+        }
+        let unavailable_count = self
+            .actions
+            .iter()
+            .filter(|a| matches!(a.kind, ReconciledActionKind::Unavailable))
+            .count();
+        if unavailable_count > 0 {
+            reasons.push(StaleReason::UnavailableArtifacts {
+                count: unavailable_count,
+            });
         }
         if reasons.is_empty() {
             FreshnessCheck::Fresh
@@ -337,6 +375,37 @@ impl Resolver<'_> {
         reconciliation: &ReconciliationRequest<'_>,
         cancel: CancellationToken,
     ) -> Result<InstallPlan, SourceError> {
-        reconcile::execute_reconciliation(self, request, inputs, reconciliation, cancel).await
+        self.preview_profile_reconciliation(
+            request,
+            inputs,
+            reconciliation,
+            SnapshotIntegrity::default(),
+            None,
+            cancel,
+        )
+        .await
+    }
+
+    /// Preview reconciliation against a real profile snapshot carrying
+    /// completeness/staleness flags and a full state digest.
+    pub async fn preview_profile_reconciliation(
+        &self,
+        request: ResolveRequest<'_>,
+        inputs: &Inputs<'_>,
+        reconciliation: &ReconciliationRequest<'_>,
+        snapshot_integrity: SnapshotIntegrity,
+        snapshot_state_digest: Option<&str>,
+        cancel: CancellationToken,
+    ) -> Result<InstallPlan, SourceError> {
+        reconcile::execute_reconciliation(
+            self,
+            request,
+            inputs,
+            reconciliation,
+            snapshot_integrity,
+            snapshot_state_digest,
+            cancel,
+        )
+        .await
     }
 }

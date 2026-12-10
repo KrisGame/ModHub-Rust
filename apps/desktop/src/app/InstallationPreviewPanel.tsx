@@ -73,10 +73,7 @@ export function InstallationPreviewPanel({
     typeof document !== "undefined" && document.documentElement.lang
       ? document.documentElement.lang
       : "en";
-  const hasItems =
-    draft.selections.length > 0 ||
-    (draft.installedSnapshot !== null &&
-      draft.installedSnapshot.entries.length > 0);
+  const hasItems = draft.selections.length > 0 || draft.profileId !== null;
   const showBody = expanded || compact;
   const activeAllowedSources = draft.policy.allowed_sources ?? [...sources];
 

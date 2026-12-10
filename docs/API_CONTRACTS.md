@@ -107,15 +107,28 @@ Rust возвращает `INVALID_REQUEST` и `error.invalid_request` для л
 
 ## Предпросмотр установки
 
-Команды доступны только локальному WebView окна `main` и работают строго в режиме чтения (без записи в SQLite, lockfile и ФС). Все входящие DTO используют `#[serde(deny_unknown_fields)]` и проверяют UUID v4, ограничения размеров, допустимые имена миров для датапаков и криптографические отпечатки подтверждений.
+Команды доступны только локальному WebView окна `main` и работают строго в режиме чтения (без записи в SQLite, lockfile и ФС). Все входящие DTO используют `#[serde(deny_unknown_fields)]` и проверяют UUID v4, ограничения размеров, допустимые имена миров для датапаков и криптографические отпечатки подтверждений. Передача клиентского `installed_snapshot` по IPC запрещена (`INVALID_REQUEST`): при указании `profile_id` профиль, окружение, `lockfile.json` и фактические файлы загружаются исключительно доверенным Rust-сервисом.
 
 | Команда | Payload | Результат |
 |---|---|---|
-| `preview_installation` | `{ request: PreviewRequest }` | `InstallPlanDto` (статус `fully_resolved` / `partially_resolved` / `blocked`, действия с причинами и целевым каталогом, зависимости и предполагаемые связи, конфликты, проверенные альтернативы, ручные маршруты, `download_estimate`, `freshness`, `orphan_suggestions`, `rejected_confirmations`) |
+| `preview_installation` | `{ request: PreviewRequest }` (`profile_id?`, корни, политики, выборы связей, удаления, подтверждения) | `InstallPlanDto` (статус, действия, целевые каталоги, зависимости, конфликты, альтернативы, ручные маршруты, `download_estimate`, `freshness`, `orphan_suggestions`, `rejected_confirmations`, `profile_snapshot?`) |
 | `cancel_installation_preview` | `{ revision }` | Отмена активного расчёта предпросмотра по UUID v4 |
-| `verify_preview_freshness` | `{ request: VerifyFreshnessRequest }` | `{ fresh, current, reasons }` — проверка актуальности `FreshnessSnapshot` без I/O |
+| `verify_preview_freshness` | `{ request: VerifyFreshnessRequest }` | `{ fresh, current, reasons }` — проверка актуальности `FreshnessSnapshot` (с привязкой `datapack_world` и live-снимка профиля при наличии `profile_id`) |
 
-`PreviewService` запускает расчёт через `JobManager`, отменяет предыдущий незавершённый расчёт при новом запросе и защищает активный слот по `run_id`. Сырые поля `source_metadata` провайдеров, внутренние токены и секреты исключены из ответа. Кнопка установки/создания профиля в UI отключена до реализации E07.
+`PreviewService` запускает расчёт через `JobManager`, отменяет предыдущий незавершённый расчёт при новом запросе и защищает активный слот по `run_id`, а при `profile_id` выполняет повторную проверку согласованности профиля, lockfile и каталогов до и после `Resolver`. Сырые поля `source_metadata` провайдеров, абсолютные пути хоста и секреты исключены из ответа. Кнопка установки/создания профиля в UI отключена до завершения транзакционного установщика E07.
+
+## Долговечный черновик и снимок профиля
+
+Команды доступны только локальному WebView окна `main`, валидируют UUID v4 и используют `#[serde(deny_unknown_fields)]`. Новые файловые разрешения Tauri не добавляются.
+
+| Команда | Payload | Результат |
+|---|---|---|
+| `get_build_draft` | `{ profile_id?: Uuid }` | `DraftLoadOutcome`: `not_found`, `loaded` (`draft`, `profile_revision_changed`, `current_profile_revision`, `recalculation_required: true`), `unsupported_version` или `corrupted` |
+| `save_build_draft` | `{ draft: SaveDraftInput }` | Сохранённый `PersistentDraft` с `schema_version: 1` и доверенной `profile_revision` (подтверждения и запрещённые поля провайдеров отклоняются как `INVALID_REQUEST`) |
+| `delete_build_draft` | `{ profile_id?: Uuid }` | `{ deleted: boolean }` |
+| `get_profile_snapshot` | `{ profile_id: Uuid }` | Read-only `ProfileInstalledSnapshot` (`lockfile`, `entries`, `counts`, `warnings`, `complete`, `stale`, `truncated`, `state_fingerprint`) с относительными путями без путей хоста и секретов |
+
+Ошибки хранилища черновиков используют код `DRAFT_STORAGE_FAILED`; ошибки занятых профилей, путей, отмены и лимитов используют существующие `PROFILE_LOCKED`, `PROFILE_NOT_FOUND`, `PROFILE_INVALID_STATE`, `PATH_INVALID`, `PROVIDER_CANCELLED`, `LOCAL_READ_FAILED`, `UNSAFE_ARCHIVE` и `LOCAL_LIMIT_EXCEEDED`.
 
 ## Профили
 

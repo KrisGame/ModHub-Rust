@@ -2,8 +2,17 @@ use std::fs::{self, Metadata, OpenOptions};
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
+use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
+use cap_std::{
+    ambient_authority,
+    fs::{Dir as CapDir, OpenOptions as CapOpenOptions},
+};
+use modhub::lockfile::{MAX_LOCKFILE_BYTES, is_safe_path_component};
 use modhub::profiles::ProfileId;
+use modhub::providers::ContentKind;
+use sha2::{Digest, Sha256};
 use tauri::{Manager, Runtime};
+use tokio_util::sync::CancellationToken;
 
 use crate::error::{AppError, ErrorCode};
 
@@ -29,11 +38,63 @@ pub(crate) struct AppPaths {
 
 #[derive(Clone, Debug)]
 pub(crate) struct ProfileDirs {
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) root: PathBuf,
     pub(crate) game: PathBuf,
     #[allow(dead_code)]
     pub(crate) meta: PathBuf,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct ContentEnumLimits {
+    pub(crate) max_worlds: usize,
+    pub(crate) max_dir_entries: usize,
+    pub(crate) max_total_entries: usize,
+}
+
+impl Default for ContentEnumLimits {
+    fn default() -> Self {
+        Self {
+            max_worlds: 64,
+            max_dir_entries: 1_024,
+            max_total_entries: 2_048,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct DiscoveredContentFile {
+    pub(crate) relative_path: String,
+    pub(crate) kind: ContentKind,
+    pub(crate) size_bytes: u64,
+    pub(crate) modified_ns: Option<u128>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ContentEnumResult {
+    pub(crate) files: Vec<DiscoveredContentFile>,
+    pub(crate) truncated: bool,
+    pub(crate) limit_reason: Option<&'static str>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum LockfileReadBytes {
+    Missing,
+    TooLarge,
+    ConcurrentChange,
+    Loaded {
+        bytes: Vec<u8>,
+        size_bytes: u64,
+        modified_ns: Option<u128>,
+        sha256: String,
+    },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct LockfileQuickStat {
+    pub(crate) exists: bool,
+    pub(crate) size_bytes: Option<u64>,
+    pub(crate) modified_ns: Option<u128>,
+    pub(crate) sha256: Option<String>,
 }
 
 impl AppPaths {
@@ -108,6 +169,236 @@ impl AppPaths {
                 ErrorCode::ProfileStorageFailed
             };
             AppError::new(code, "delete_profile")
+        })
+    }
+
+    /// Opens `profiles/<uuid>` step-by-step from the verified canonical app root
+    /// using `cap_std::fs::Dir::open_dir_nofollow` (defense-in-depth against path TOCTOU).
+    pub(crate) fn open_verified_profile_game_dir(&self, id: ProfileId) -> Result<CapDir, AppError> {
+        let profile_dir = self.open_verified_profile_root_dir(id, "scan_profile_snapshot")?;
+        profile_dir
+            .open_dir_nofollow("game")
+            .map_err(|_| AppError::new(ErrorCode::PathInvalid, "scan_profile_snapshot"))
+    }
+
+    fn open_verified_profile_root_dir(
+        &self,
+        id: ProfileId,
+        op: &'static str,
+    ) -> Result<CapDir, AppError> {
+        let canonical_root = self
+            .canonical_root_io(false)
+            .map_err(|_| AppError::new(ErrorCode::PathInvalid, op))?;
+        self.verify_profile_dir(id)?;
+        let root_dir = CapDir::open_ambient_dir(&canonical_root, ambient_authority())
+            .map_err(|_| AppError::new(ErrorCode::PathInvalid, op))?;
+        let profiles_dir = root_dir
+            .open_dir_nofollow("profiles")
+            .map_err(|_| AppError::new(ErrorCode::PathInvalid, op))?;
+        profiles_dir
+            .open_dir_nofollow(id.as_hyphenated())
+            .map_err(|_| AppError::new(ErrorCode::PathInvalid, op))
+    }
+
+    /// Reads `profiles/<uuid>/lockfile.json` with strict step-by-step no-follow
+    /// directory handles, reparse-point validation, bounded size limit, and
+    /// pre/post modification detection.
+    pub(crate) fn read_profile_lockfile_bytes(
+        &self,
+        id: ProfileId,
+    ) -> Result<LockfileReadBytes, AppError> {
+        let dirs = self.verify_profile_dir(id)?;
+        let path = dirs.root.join("lockfile.json");
+        let sym_meta = match path.symlink_metadata() {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok(LockfileReadBytes::Missing);
+            }
+            Err(_) => {
+                return Err(AppError::new(
+                    ErrorCode::LocalReadFailed,
+                    "read_profile_lockfile",
+                ));
+            }
+        };
+        if !sym_meta.is_file() || redirects(&sym_meta) {
+            return Err(AppError::new(
+                ErrorCode::PathInvalid,
+                "read_profile_lockfile",
+            ));
+        }
+        let profile_dir = self.open_verified_profile_root_dir(id, "read_profile_lockfile")?;
+        let mut cap_opts = CapOpenOptions::new();
+        cap_opts.read(true).follow(FollowSymlinks::No);
+        let mut file = profile_dir
+            .open_with("lockfile.json", &cap_opts)
+            .map_err(|error| {
+                if error.kind() == io::ErrorKind::NotFound {
+                    AppError::new(ErrorCode::LocalReadFailed, "read_profile_lockfile")
+                } else if error.kind() == io::ErrorKind::InvalidInput
+                    || error.kind() == io::ErrorKind::PermissionDenied
+                {
+                    AppError::new(ErrorCode::PathInvalid, "read_profile_lockfile")
+                } else {
+                    AppError::new(ErrorCode::LocalReadFailed, "read_profile_lockfile")
+                }
+            })?;
+        let before = file
+            .metadata()
+            .map_err(|_| AppError::new(ErrorCode::LocalReadFailed, "read_profile_lockfile"))?;
+        if !before.is_file() {
+            return Err(AppError::new(
+                ErrorCode::PathInvalid,
+                "read_profile_lockfile",
+            ));
+        }
+        let expected_len = before.len();
+        if expected_len > MAX_LOCKFILE_BYTES {
+            return Ok(LockfileReadBytes::TooLarge);
+        }
+        let mut bytes = Vec::with_capacity(expected_len as usize);
+        let read_len = file
+            .by_ref()
+            .take(MAX_LOCKFILE_BYTES.saturating_add(1))
+            .read_to_end(&mut bytes)
+            .map_err(|_| AppError::new(ErrorCode::LocalReadFailed, "read_profile_lockfile"))?
+            as u64;
+        if read_len > MAX_LOCKFILE_BYTES {
+            return Ok(LockfileReadBytes::TooLarge);
+        }
+        let after = file
+            .metadata()
+            .map_err(|_| AppError::new(ErrorCode::LocalReadFailed, "read_profile_lockfile"))?;
+        if read_len != expected_len
+            || after.len() != expected_len
+            || after.modified().ok() != before.modified().ok()
+        {
+            return Ok(LockfileReadBytes::ConcurrentChange);
+        }
+        let sha256 = hex::encode(Sha256::digest(&bytes));
+        let modified_ns = before.modified().ok().and_then(|ts| {
+            ts.into_std()
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()
+                .map(|d| d.as_nanos())
+        });
+        Ok(LockfileReadBytes::Loaded {
+            bytes,
+            size_bytes: expected_len,
+            modified_ns,
+            sha256,
+        })
+    }
+
+    pub(crate) fn stat_profile_lockfile(
+        &self,
+        id: ProfileId,
+    ) -> Result<LockfileQuickStat, AppError> {
+        match self.read_profile_lockfile_bytes(id)? {
+            LockfileReadBytes::Missing => Ok(LockfileQuickStat {
+                exists: false,
+                size_bytes: None,
+                modified_ns: None,
+                sha256: None,
+            }),
+            LockfileReadBytes::Loaded {
+                size_bytes,
+                modified_ns,
+                sha256,
+                ..
+            } => Ok(LockfileQuickStat {
+                exists: true,
+                size_bytes: Some(size_bytes),
+                modified_ns,
+                sha256: Some(sha256),
+            }),
+            LockfileReadBytes::TooLarge | LockfileReadBytes::ConcurrentChange => {
+                Ok(LockfileQuickStat {
+                    exists: true,
+                    size_bytes: None,
+                    modified_ns: None,
+                    sha256: None,
+                })
+            }
+        }
+    }
+
+    /// Enumerates content files across `mods/`, `resourcepacks/`, `shaderpacks/`,
+    /// and `saves/<world>/datapacks/` inside a verified isolated profile directory
+    /// without following symlinks, junctions, or reparse points.
+    pub(crate) fn enumerate_profile_content(
+        &self,
+        id: ProfileId,
+        limits: ContentEnumLimits,
+        cancel: &CancellationToken,
+    ) -> Result<ContentEnumResult, AppError> {
+        if cancel.is_cancelled() {
+            return Err(AppError::new(
+                ErrorCode::ProviderCancelled,
+                "scan_profile_snapshot",
+            ));
+        }
+        let dirs = self.verify_profile_dir(id)?;
+        let mut files = Vec::new();
+        let mut truncated = false;
+        let mut limit_reason = None;
+        let mut global_limit_hit = false;
+
+        for (subdir, kind) in [
+            ("mods", ContentKind::Mod),
+            ("resourcepacks", ContentKind::ResourcePack),
+            ("shaderpacks", ContentKind::ShaderPack),
+        ] {
+            if cancel.is_cancelled() {
+                return Err(AppError::new(
+                    ErrorCode::ProviderCancelled,
+                    "scan_profile_snapshot",
+                ));
+            }
+            let dir_path = match verify_real_dir(&dirs.game, subdir) {
+                Ok(path) => path,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(map_scan_io_error(error)),
+            };
+            scan_flat_content_dir(
+                &dir_path,
+                subdir,
+                &kind,
+                limits,
+                cancel,
+                &mut files,
+                &mut truncated,
+                &mut global_limit_hit,
+                &mut limit_reason,
+            )?;
+            if global_limit_hit {
+                break;
+            }
+        }
+
+        if !global_limit_hit {
+            match verify_real_dir(&dirs.game, "saves") {
+                Ok(saves_dir) => {
+                    scan_saves_datapacks(
+                        &saves_dir,
+                        limits,
+                        cancel,
+                        &mut files,
+                        &mut truncated,
+                        &mut global_limit_hit,
+                        &mut limit_reason,
+                    )?;
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(map_scan_io_error(error)),
+            }
+        }
+
+        files.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
+        Ok(ContentEnumResult {
+            files,
+            truncated,
+            limit_reason,
         })
     }
 
@@ -469,6 +760,186 @@ fn is_directory_link(info: &Metadata) -> bool {
         let _ = info;
         false
     }
+}
+
+fn map_scan_io_error(error: io::Error) -> AppError {
+    if error.kind() == io::ErrorKind::InvalidInput
+        || error.kind() == io::ErrorKind::PermissionDenied
+    {
+        AppError::new(ErrorCode::PathInvalid, "scan_profile_snapshot")
+    } else {
+        AppError::new(ErrorCode::LocalReadFailed, "scan_profile_snapshot")
+    }
+}
+
+fn modified_nanos(meta: &Metadata) -> Option<u128> {
+    meta.modified().ok().and_then(|ts| {
+        ts.duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .map(|d| d.as_nanos())
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scan_flat_content_dir(
+    dir_path: &Path,
+    prefix: &str,
+    kind: &ContentKind,
+    limits: ContentEnumLimits,
+    cancel: &CancellationToken,
+    files: &mut Vec<DiscoveredContentFile>,
+    truncated: &mut bool,
+    global_limit_hit: &mut bool,
+    limit_reason: &mut Option<&'static str>,
+) -> Result<(), AppError> {
+    let entries = fs::read_dir(dir_path).map_err(map_scan_io_error)?;
+    let mut visited = 0usize;
+    for entry in entries {
+        if cancel.is_cancelled() {
+            return Err(AppError::new(
+                ErrorCode::ProviderCancelled,
+                "scan_profile_snapshot",
+            ));
+        }
+        let entry = entry.map_err(map_scan_io_error)?;
+        visited = visited.saturating_add(1);
+        if visited > limits.max_dir_entries {
+            *truncated = true;
+            if limit_reason.is_none() {
+                *limit_reason = Some("max_dir_entries");
+            }
+            return Ok(());
+        }
+        let path = entry.path();
+        let info = path.symlink_metadata().map_err(map_scan_io_error)?;
+        if redirects(&info) {
+            return Err(AppError::new(
+                ErrorCode::PathInvalid,
+                "scan_profile_snapshot",
+            ));
+        }
+        if !info.is_file() {
+            continue;
+        }
+        if files.len() >= limits.max_total_entries {
+            *truncated = true;
+            *global_limit_hit = true;
+            *limit_reason = Some("max_total_entries");
+            return Ok(());
+        }
+        let name = entry
+            .file_name()
+            .into_string()
+            .map_err(|_| AppError::new(ErrorCode::PathInvalid, "scan_profile_snapshot"))?;
+        if name.len() > 256 || !is_safe_path_component(&name) {
+            return Err(AppError::new(
+                ErrorCode::PathInvalid,
+                "scan_profile_snapshot",
+            ));
+        }
+        files.push(DiscoveredContentFile {
+            relative_path: format!("{prefix}/{name}"),
+            kind: kind.clone(),
+            size_bytes: info.len(),
+            modified_ns: modified_nanos(&info),
+        });
+    }
+    Ok(())
+}
+
+fn scan_saves_datapacks(
+    saves_dir: &Path,
+    limits: ContentEnumLimits,
+    cancel: &CancellationToken,
+    files: &mut Vec<DiscoveredContentFile>,
+    truncated: &mut bool,
+    global_limit_hit: &mut bool,
+    limit_reason: &mut Option<&'static str>,
+) -> Result<(), AppError> {
+    let entries = fs::read_dir(saves_dir).map_err(map_scan_io_error)?;
+    let mut world_names: Vec<String> = Vec::new();
+    let mut visited = 0usize;
+    for entry in entries {
+        if cancel.is_cancelled() {
+            return Err(AppError::new(
+                ErrorCode::ProviderCancelled,
+                "scan_profile_snapshot",
+            ));
+        }
+        let entry = entry.map_err(map_scan_io_error)?;
+        visited = visited.saturating_add(1);
+        if visited > limits.max_dir_entries {
+            *truncated = true;
+            if limit_reason.is_none() {
+                *limit_reason = Some("max_dir_entries");
+            }
+            break;
+        }
+        let path = entry.path();
+        let info = path.symlink_metadata().map_err(map_scan_io_error)?;
+        if redirects(&info) {
+            return Err(AppError::new(
+                ErrorCode::PathInvalid,
+                "scan_profile_snapshot",
+            ));
+        }
+        if !info.is_dir() {
+            continue;
+        }
+        let world_name = entry
+            .file_name()
+            .into_string()
+            .map_err(|_| AppError::new(ErrorCode::PathInvalid, "scan_profile_snapshot"))?;
+        if world_name.len() > 256 || !is_safe_path_component(&world_name) {
+            return Err(AppError::new(
+                ErrorCode::PathInvalid,
+                "scan_profile_snapshot",
+            ));
+        }
+        world_names.push(world_name);
+    }
+    world_names.sort();
+    if world_names.len() > limits.max_worlds {
+        world_names.truncate(limits.max_worlds);
+        *truncated = true;
+        if limit_reason.is_none() {
+            *limit_reason = Some("max_worlds");
+        }
+    }
+    for world_name in world_names {
+        if cancel.is_cancelled() {
+            return Err(AppError::new(
+                ErrorCode::ProviderCancelled,
+                "scan_profile_snapshot",
+            ));
+        }
+        if *global_limit_hit {
+            break;
+        }
+        let world_dir = match verify_real_dir(saves_dir, &world_name) {
+            Ok(dir) => dir,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(map_scan_io_error(error)),
+        };
+        let datapacks_dir = match verify_real_dir(&world_dir, "datapacks") {
+            Ok(dir) => dir,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(map_scan_io_error(error)),
+        };
+        let prefix = format!("saves/{world_name}/datapacks");
+        scan_flat_content_dir(
+            &datapacks_dir,
+            &prefix,
+            &ContentKind::DataPack,
+            limits,
+            cancel,
+            files,
+            truncated,
+            global_limit_hit,
+            limit_reason,
+        )?;
+    }
+    Ok(())
 }
 
 fn redirects(info: &Metadata) -> bool {

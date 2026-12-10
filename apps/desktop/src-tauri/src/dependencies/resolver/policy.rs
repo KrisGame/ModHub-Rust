@@ -1,12 +1,15 @@
 //! Selection policy for the installation preview.
 
+use serde::{Deserialize, Serialize};
+
 use super::*;
 use crate::{
     dependencies::RelationOrigin,
     providers::{ReleaseChannel, curseforge::site_url},
 };
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ChannelPolicy {
     #[default]
     ReleaseOnly,

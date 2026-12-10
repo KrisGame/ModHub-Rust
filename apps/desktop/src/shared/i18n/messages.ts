@@ -201,6 +201,10 @@ export const en = {
   "error.profile_invalid_state":
     "This action is not allowed in the profile's current state.",
   "error.profile_storage_failed": "Could not save or read profile data safely.",
+  "error.draft_storage_failed":
+    "Could not save or read the build draft safely.",
+  "error.invalid_draft_response":
+    "The backend returned build draft details in an unexpected format.",
   "error.invalid_profile_response":
     "The backend returned profile details in an unexpected format.",
   "error.invalid_job_response":
@@ -498,6 +502,10 @@ export const ru = {
     "Действие недоступно для текущего состояния профиля.",
   "error.profile_storage_failed":
     "Не удалось безопасно прочитать или сохранить данные профиля.",
+  "error.draft_storage_failed":
+    "Не удалось безопасно прочитать или сохранить черновик сборки.",
+  "error.invalid_draft_response":
+    "Ядро вернуло данные черновика в неожиданном формате.",
   "error.invalid_profile_response":
     "Ядро вернуло данные профиля в неожиданном формате.",
   "error.invalid_job_response":

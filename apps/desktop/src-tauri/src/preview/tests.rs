@@ -315,6 +315,7 @@ fn mr_dep(origin: &str, target: &str, kind: DependencyKind) -> Dependency {
 fn base_request(roots: Vec<PreviewSelectionInput>) -> PreviewRequest {
     PreviewRequest {
         revision: Uuid::new_v4(),
+        profile_id: None,
         game_version: "1.21.1".into(),
         loader: Loader::Fabric,
         loader_version: Some("0.16.4".into()),
@@ -324,7 +325,6 @@ fn base_request(roots: Vec<PreviewSelectionInput>) -> PreviewRequest {
         roots,
         policy: PreviewPolicyInput::default(),
         relationship_choices: vec![],
-        installed_snapshot: None,
         removals: vec![],
         confirmations: vec![],
     }
@@ -410,32 +410,24 @@ fn validation_rejects_invalid_inputs_and_world_traversal() {
     }));
     assert!(bad_selection.is_err());
 
-    // InstalledRecordInput validates kind even when selection is None
-    let mut bad_installed_kind = base_request(vec![]);
-    bad_installed_kind.installed_snapshot = Some(InstalledSnapshotInput {
-        profile_revision: Uuid::new_v4(),
-        entries: vec![InstalledRecordInput {
-            key: "manual-1".into(),
-            selection: None,
-            version_number: None,
-            filename: "manual.jar".into(),
-            sha256: None,
-            in_lockfile: false,
-            origin: InstalledOriginDto::Manual,
-            pin: PinModeDto::None,
-            locally_modified: false,
-            explicit: true,
-            kind: Some(ContentKind::Other("   ".into())),
-        }],
-    });
-    assert_eq!(
-        error_code_str(
-            &ValidatedPreviewRequest::validate(bad_installed_kind, "preview_installation")
-                .err()
-                .unwrap()
-        ),
-        "INVALID_REQUEST"
-    );
+    // Untrusted frontend `installed_snapshot` assertions are rejected at DTO boundary
+    let forged_snapshot = serde_json::from_value::<PreviewRequest>(json!({
+        "revision": Uuid::new_v4(),
+        "game_version": "1.21.1",
+        "loader": "fabric",
+        "roots": [],
+        "installed_snapshot": {
+            "profile_revision": Uuid::new_v4(),
+            "entries": [{
+                "key": "forged",
+                "filename": "forged.jar",
+                "in_lockfile": true,
+                "origin": "managed",
+                "pin": "none"
+            }]
+        }
+    }));
+    assert!(forged_snapshot.is_err());
 }
 
 #[test]
@@ -503,7 +495,7 @@ fn preview_covers_plan_states_target_locations_and_strips_raw_metadata() {
             },
         ]);
         let plan = service
-            .run_preview(req, vec![provider.clone()], vec![], &jobs)
+            .run_preview(req, vec![provider.clone()], vec![], None, &jobs)
             .await
             .unwrap();
         assert_eq!(plan.status, PlanStatusDto::PartiallyResolved);
@@ -532,7 +524,7 @@ fn preview_covers_plan_states_target_locations_and_strips_raw_metadata() {
         }]);
         req_world.datapack_world = Some("Survival".into());
         let plan_world = service
-            .run_preview(req_world, vec![provider.clone()], vec![], &jobs)
+            .run_preview(req_world, vec![provider.clone()], vec![], None, &jobs)
             .await
             .unwrap();
         assert!(!plan_world.datapack_world_required);
@@ -549,7 +541,7 @@ fn preview_covers_plan_states_target_locations_and_strips_raw_metadata() {
             kind: Some(ContentKind::Mod),
         }]);
         let blocked = service
-            .run_preview(req_blocked, vec![provider.clone()], vec![], &jobs)
+            .run_preview(req_blocked, vec![provider.clone()], vec![], None, &jobs)
             .await
             .unwrap();
         assert_eq!(blocked.status, PlanStatusDto::Blocked);
@@ -639,7 +631,7 @@ fn preview_handles_manual_route_policy_change_and_pinned_confirmations() {
             kind: Some(ContentKind::Mod),
         }]);
         let manual_plan = service
-            .run_preview(manual_req, providers.clone(), vec![], &jobs)
+            .run_preview(manual_req, providers.clone(), vec![], None, &jobs)
             .await
             .unwrap();
         assert_eq!(manual_plan.status, PlanStatusDto::PartiallyResolved);
@@ -662,7 +654,7 @@ fn preview_handles_manual_route_policy_change_and_pinned_confirmations() {
             kind: Some(ContentKind::Mod),
         }]);
         let rejected_beta = service
-            .run_preview(beta_req.clone(), providers.clone(), vec![], &jobs)
+            .run_preview(beta_req.clone(), providers.clone(), vec![], None, &jobs)
             .await
             .unwrap();
         assert_eq!(rejected_beta.status, PlanStatusDto::Blocked);
@@ -676,44 +668,92 @@ fn preview_handles_manual_route_policy_change_and_pinned_confirmations() {
         beta_req.revision = Uuid::new_v4();
         beta_req.policy.channels = ChannelPolicyDto::IncludeBeta;
         let accepted_beta = service
-            .run_preview(beta_req, providers.clone(), vec![], &jobs)
+            .run_preview(beta_req, providers.clone(), vec![], None, &jobs)
             .await
             .unwrap();
         assert_ne!(accepted_beta.status, PlanStatusDto::Blocked);
 
-        // 3. Pinned file requires confirmation, and stale confirmation is rejected
-        let profile_rev = Uuid::new_v4();
-        let installed_entry = InstalledRecordInput {
-            key: "pinned_mod:1.0.0".into(),
-            selection: Some(SelectionDto {
-                project: mr_project("pinned_mod"),
-                version: mr_version("p1"),
+        // 3. Pinned file in trusted profile lockfile requires confirmation, and stale confirmation is rejected
+        let temp_root = tempfile::tempdir().unwrap();
+        let app_paths = crate::app_paths::AppPaths::from_root(temp_root.path()).unwrap();
+        let storage = crate::storage::Storage::open(&app_paths).await.unwrap();
+        let profile = storage
+            .profiles()
+            .create(modhub::profiles::CreateProfileInput {
+                name: "Pinned Profile".into(),
+                description: String::new(),
+                icon: None,
+                game_version: "1.21.1".into(),
+                loader: modhub::profiles::ProfileLoader::Fabric,
+                loader_version: Some("0.16.4".into()),
+                java_selection: None,
+                jvm_memory_mb: None,
+                jvm_args: vec![],
+                resolution: None,
+                account_ref: None,
+            })
+            .await
+            .unwrap();
+        let dirs = app_paths.verify_profile_dir(profile.id).unwrap();
+        let mod_bytes = b"pinned-mod-v1-bytes";
+        std::fs::write(dirs.game.join("mods/pinned_mod-1.0.0.jar"), mod_bytes).unwrap();
+        let mod_sha256 = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(mod_bytes));
+        let lockfile = modhub::lockfile::ProfileLockfile {
+            schema_version: modhub::lockfile::LOCKFILE_SCHEMA_VERSION,
+            profile_id: profile.id,
+            profile_revision: profile.revision,
+            game_version: profile.game_version.clone(),
+            loader: profile.loader,
+            loader_version: profile.loader_version.clone(),
+            generated_at: "2026-12-10T10:00:00Z".into(),
+            entries: vec![modhub::lockfile::LockfileEntry {
+                entry_id: "pinned_mod:1.0.0".into(),
+                content_kind: ContentKind::Mod,
+                relative_path: "mods/pinned_mod-1.0.0.jar".into(),
+                filename: "pinned_mod-1.0.0.jar".into(),
+                enabled: true,
+                origin: InstalledOrigin::Managed,
+                pin: PinMode::Version,
+                explicit: true,
+                project: Some(mr_project("pinned_mod")),
+                version: Some(mr_version("p1")),
                 file: Some(mr_v1_file_id),
-            }),
-            version_number: Some("1.0.0".into()),
-            filename: "pinned_mod-1.0.0.jar".into(),
-            sha256: None,
-            in_lockfile: true,
-            origin: InstalledOriginDto::Managed,
-            pin: PinModeDto::Version,
-            locally_modified: false,
-            explicit: true,
-            kind: Some(ContentKind::Mod),
+                version_number: Some("1.0.0".into()),
+                size_bytes: Some(mod_bytes.len() as u64),
+                hashes: modhub::lockfile::LockfileHashes {
+                    sha256: Some(mod_sha256),
+                    sha1: None,
+                    sha512: None,
+                },
+                provenance: modhub::lockfile::LockfileProvenance::default(),
+                installed_at: Some("2026-12-10T10:00:00Z".into()),
+            }],
         };
+        std::fs::write(
+            dirs.root.join("lockfile.json"),
+            serde_json::to_vec(&lockfile).unwrap(),
+        )
+        .unwrap();
+
         let mut pin_req = base_request(vec![PreviewSelectionInput {
             project: mr_project("pinned_mod"),
             version: mr_version("p2"),
             file: None,
             kind: Some(ContentKind::Mod),
         }]);
-        pin_req.installed_snapshot = Some(InstalledSnapshotInput {
-            profile_revision: profile_rev,
-            entries: vec![installed_entry],
-        });
+        pin_req.profile_id = Some(profile.id.as_uuid());
         let unconfirmed = service
-            .run_preview(pin_req.clone(), providers.clone(), vec![], &jobs)
+            .run_preview(
+                pin_req.clone(),
+                providers.clone(),
+                vec![],
+                Some(storage.clone()),
+                &jobs,
+            )
             .await
             .unwrap();
+        assert!(unconfirmed.profile_snapshot.is_some());
+        assert_eq!(unconfirmed.freshness.profile_revision, profile.revision);
         let req_conf = unconfirmed
             .actions
             .iter()
@@ -737,7 +777,9 @@ fn preview_handles_manual_route_policy_change_and_pinned_confirmations() {
                     request: pin_req.clone(),
                 },
                 &[],
+                Some(&storage),
             )
+            .await
             .unwrap();
         assert!(fresh.fresh);
 
@@ -746,7 +788,13 @@ fn preview_handles_manual_route_policy_change_and_pinned_confirmations() {
         stale_req.revision = Uuid::new_v4();
         stale_req.confirmations = vec![token.clone()];
         let stale_plan = service
-            .run_preview(stale_req.clone(), providers.clone(), vec![], &jobs)
+            .run_preview(
+                stale_req.clone(),
+                providers.clone(),
+                vec![],
+                Some(storage.clone()),
+                &jobs,
+            )
             .await
             .unwrap();
         assert_eq!(stale_plan.rejected_confirmations.len(), 1);
@@ -763,7 +811,9 @@ fn preview_handles_manual_route_policy_change_and_pinned_confirmations() {
                     request: stale_req,
                 },
                 &[],
+                Some(&storage),
             )
+            .await
             .unwrap();
         assert!(!stale_check.fresh);
         assert!(
@@ -776,12 +826,19 @@ fn preview_handles_manual_route_policy_change_and_pinned_confirmations() {
         let mut confirmed_req = pin_req;
         confirmed_req.confirmations = vec![token];
         let confirmed_plan = service
-            .run_preview(confirmed_req, providers, vec![], &jobs)
+            .run_preview(
+                confirmed_req,
+                providers,
+                vec![],
+                Some(storage.clone()),
+                &jobs,
+            )
             .await
             .unwrap();
         assert!(confirmed_plan.rejected_confirmations.is_empty());
         assert!(confirmed_plan.actions.iter().any(|a| a.confirmed));
 
+        storage.close().await;
         jobs.shutdown().await;
     });
 }
@@ -833,13 +890,14 @@ fn cancellation_and_partial_provider_failure_leave_filesystem_untouched() {
         let s1 = service.clone();
         let p1 = vec![slow_provider.clone(), failing_cf.clone()];
         let j1 = jobs.clone();
-        let first = tokio::spawn(async move { s1.run_preview(req1, p1, vec![], &j1).await });
+        let first = tokio::spawn(async move { s1.run_preview(req1, p1, vec![], None, &j1).await });
         tokio::time::sleep(Duration::from_millis(30)).await;
         let second = service
             .run_preview(
                 req2.clone(),
                 vec![slow_provider.clone(), failing_cf],
                 vec![],
+                None,
                 &jobs,
             )
             .await
@@ -864,13 +922,14 @@ fn cancellation_and_partial_provider_failure_leave_filesystem_untouched() {
         let s_same = service.clone();
         let p_same = vec![slow_provider.clone()];
         let j_same = jobs.clone();
-        let first_same =
-            tokio::spawn(
-                async move { s_same.run_preview(r_same_1, p_same, vec![], &j_same).await },
-            );
+        let first_same = tokio::spawn(async move {
+            s_same
+                .run_preview(r_same_1, p_same, vec![], None, &j_same)
+                .await
+        });
         tokio::time::sleep(Duration::from_millis(30)).await;
         let second_same = service
-            .run_preview(r_same_2, vec![slow_provider], vec![], &jobs)
+            .run_preview(r_same_2, vec![slow_provider], vec![], None, &jobs)
             .await
             .unwrap();
         let first_same_res = first_same.await.unwrap();
@@ -912,7 +971,7 @@ fn cancellation_and_partial_provider_failure_leave_filesystem_untouched() {
             },
         ]);
         let mixed = service
-            .run_preview(mixed_req, vec![ok_mr, fail_cf], vec![], &jobs)
+            .run_preview(mixed_req, vec![ok_mr, fail_cf], vec![], None, &jobs)
             .await
             .unwrap();
         assert_eq!(mixed.status, PlanStatusDto::PartiallyResolved);

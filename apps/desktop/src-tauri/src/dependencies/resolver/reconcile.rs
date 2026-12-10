@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -16,7 +17,7 @@ use super::{
     freshness::{
         ActionConfirmation, ActionFingerprint, ConfirmationReason, ConfirmationRejection,
         ConfirmationRequirement, ConfirmationToken, FreshnessSnapshot, RejectedConfirmation,
-        build_freshness_snapshot, compute_action_fingerprint,
+        SnapshotIntegrity, build_freshness_snapshot, compute_action_fingerprint,
     },
     matching_identities,
     metadata::MAX_OBSERVATIONS_PER_NODE,
@@ -50,14 +51,16 @@ const MAX_HASH_LEN: usize = 128;
 pub(super) const MAX_CONFIRMATIONS: usize = 256;
 const MAX_PROTECTED_PROBES: usize = 8;
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum InstalledOrigin {
     Managed,
     Manual,
     Unknown,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PinMode {
     #[default]
     None,
@@ -610,7 +613,15 @@ async fn collect_installed_meta(
         let mut version_number = entry.version_number.clone();
         let mut analyzed = false;
 
-        if !policy.permits(source) {
+        if entry.locally_modified {
+            // Locally modified files have diverged from their remote lockfile artifact:
+            // never merge unmodified remote dependencies or overwrite local version_number.
+            gaps.push(CoverageGap {
+                installed_key: entry.key.clone(),
+                selection: Some(sel.clone()),
+                reason: CoverageGapReason::LocallyModifiedMetadata,
+            });
+        } else if !policy.permits(source) {
             gaps.push(CoverageGap {
                 installed_key: entry.key.clone(),
                 selection: Some(sel.clone()),
@@ -694,15 +705,11 @@ async fn collect_installed_meta(
         });
 
         if entry.locally_modified
-            && !observations
+            && observations
                 .iter()
                 .any(|obs| obs.evidence_source == EvidenceSource::LocalDescriptor)
         {
-            gaps.push(CoverageGap {
-                installed_key: entry.key.clone(),
-                selection: Some(sel.clone()),
-                reason: CoverageGapReason::LocallyModifiedMetadata,
-            });
+            analyzed = true;
         }
 
         let relationships = evaluate_for_resolution(&observations);
@@ -1646,6 +1653,8 @@ pub(super) async fn execute_reconciliation(
     request: ResolveRequest<'_>,
     inputs: &Inputs<'_>,
     reconciliation: &ReconciliationRequest<'_>,
+    snapshot_integrity: SnapshotIntegrity,
+    snapshot_state_digest: Option<&str>,
     cancel: CancellationToken,
 ) -> Result<InstallPlan, SourceError> {
     if request.memberships.len() > MAX_MEMBERSHIPS
@@ -1662,7 +1671,7 @@ pub(super) async fn execute_reconciliation(
         inputs.installed,
         resolver.limits.nodes,
     )?;
-    if (request.roots.is_empty() && entries.is_empty())
+    if (request.roots.is_empty() && entries.is_empty() && snapshot_state_digest.is_none())
         || request.roots.len().saturating_add(entries.len()) > resolver.limits.nodes
         || reconciliation.removals.len() > resolver.limits.nodes
     {
@@ -1708,6 +1717,7 @@ pub(super) async fn execute_reconciliation(
         reconciliation.snapshot.profile_revision,
         &entries,
         reconciliation.removals,
+        snapshot_state_digest,
     );
 
     // Partition confirmations into stale vs active-snapshot candidates.
@@ -2534,6 +2544,7 @@ pub(super) async fn execute_reconciliation(
             orphan_suggestions,
             alts,
             alt_search,
+            snapshot_integrity,
         )?;
 
         if cancel.is_cancelled() {
@@ -2695,6 +2706,7 @@ fn build_reconciled_plan(
     orphan_suggestions: Vec<OrphanSuggestion>,
     alternatives: Vec<alternatives::Alternative>,
     alternative_search: alternatives::AlternativeSearch,
+    snapshot_integrity: SnapshotIntegrity,
 ) -> Result<InstallPlan, SourceError> {
     let graph = result.graph;
     let compatibility = result
@@ -3216,6 +3228,8 @@ fn build_reconciled_plan(
         && !has_unavailable
         && !has_indeterminate_order
         && !has_incomplete_destructive_reverse
+        && snapshot_integrity.complete
+        && !snapshot_integrity.stale
     {
         PlanStatus::FullyResolved
     } else {
@@ -3240,6 +3254,7 @@ fn build_reconciled_plan(
         rejected_confirmations,
         orphan_suggestions,
         reverse_coverage,
+        snapshot_integrity,
     ))
 }
 

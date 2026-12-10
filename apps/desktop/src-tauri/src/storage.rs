@@ -8,11 +8,14 @@ use crate::app_paths::AppPaths;
 use crate::error::{AppError, ErrorCode};
 use modhub::profiles::ProfileLockRegistry;
 
+pub(crate) mod drafts;
+pub(crate) mod profile_snapshot;
 pub(crate) mod profiles;
 pub(crate) mod settings;
 
 static MIGRATIONS: Migrator = sqlx::migrate!("./migrations");
 
+#[derive(Clone)]
 pub(crate) struct Storage {
     pool: SqlitePool,
     paths: AppPaths,
@@ -78,6 +81,14 @@ impl Storage {
 
     pub(crate) fn profiles(&self) -> profiles::ProfileService<'_> {
         profiles::ProfileService::new(&self.pool, &self.paths, &self.profile_locks)
+    }
+
+    pub(crate) fn drafts(&self) -> drafts::DraftService<'_> {
+        drafts::DraftService::new(&self.pool, &self.paths, &self.profile_locks)
+    }
+
+    pub(crate) fn profile_snapshots(&self) -> profile_snapshot::ProfileSnapshotService<'_> {
+        profile_snapshot::ProfileSnapshotService::new(&self.pool, &self.paths, &self.profile_locks)
     }
 }
 

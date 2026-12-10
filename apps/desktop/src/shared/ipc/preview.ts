@@ -65,23 +65,88 @@ export interface RelationshipChoiceDto {
 export type InstalledOrigin = "managed" | "manual" | "unknown";
 export type PinMode = "none" | "version" | "file";
 
-export interface InstalledRecordInput {
+export type InstalledEntryStatus =
+  | "managed"
+  | "manual"
+  | "untracked"
+  | "locally_modified"
+  | "missing"
+  | "disabled";
+
+export type MetadataReliability =
+  | "verified_lockfile_and_local"
+  | "verified_lockfile_hash_only"
+  | "local_descriptor_only"
+  | "unverified_lockfile_no_hash"
+  | "unavailable";
+
+export type LockfileStatusSummary =
+  | { status: "missing" }
+  | {
+      status: "valid";
+      schema_version: number;
+      profile_revision: string;
+      entry_count: number;
+    }
+  | { status: "unsupported_version"; schema_version: number }
+  | { status: "corrupted"; reason: string };
+
+export type SnapshotWarningDto =
+  | { code: "lockfile_corrupted"; reason: string }
+  | { code: "lockfile_unsupported_version"; schema_version: number }
+  | { code: "scan_limit_reached"; limit: string }
+  | { code: "concurrent_change_detected" }
+  | { code: "corrupt_archive"; relative_path: string }
+  | { code: "unsafe_archive"; relative_path: string }
+  | { code: "unreadable_file"; relative_path: string }
+  | { code: "file_too_large"; relative_path: string }
+  | { code: "case_collision"; relative_path: string };
+
+export interface ProfileInstalledEntryDto {
   key: string;
-  selection: SelectionDto | null;
-  version_number: string | null;
+  status: InstalledEntryStatus;
+  content_kind: ContentKind;
+  relative_path: string;
   filename: string;
-  sha256: string | null;
+  enabled: boolean;
+  present_on_disk: boolean;
   in_lockfile: boolean;
   origin: InstalledOrigin;
   pin: PinMode;
-  locally_modified: boolean;
   explicit: boolean;
-  kind?: ContentKind | null;
+  locally_modified: boolean;
+  metadata_reliability: MetadataReliability;
+  project: ProjectId | null;
+  version: VersionId | null;
+  file: FileId | null;
+  version_number: string | null;
+  declared_mod_ids: string[];
+  size_bytes: number | null;
+  actual_sha256: string | null;
+  expected_sha256: string | null;
+  provenance: PublicProvenanceDto;
 }
 
-export interface InstalledSnapshotInput {
+export interface SnapshotCountsDto {
+  managed: number;
+  manual: number;
+  untracked: number;
+  locally_modified: number;
+  missing: number;
+  disabled: number;
+}
+
+export interface ProfileInstalledSnapshotDto {
+  profile_id: string;
   profile_revision: string;
-  entries: InstalledRecordInput[];
+  lockfile: LockfileStatusSummary;
+  entries: ProfileInstalledEntryDto[];
+  counts: SnapshotCountsDto;
+  warnings: SnapshotWarningDto[];
+  complete: boolean;
+  stale: boolean;
+  truncated: boolean;
+  state_fingerprint: string;
 }
 
 export type RemovalRequestInput =
@@ -96,6 +161,7 @@ export interface ConfirmationTokenDto {
 
 export interface PreviewRequest {
   revision: string;
+  profile_id?: string | null;
   game_version: string;
   loader: PreviewLoader;
   loader_version?: string | null;
@@ -105,7 +171,6 @@ export interface PreviewRequest {
   roots: PreviewSelectionInput[];
   policy: PreviewPolicyInput;
   relationship_choices: RelationshipChoiceDto[];
-  installed_snapshot?: InstalledSnapshotInput | null;
   removals: RemovalRequestInput[];
   confirmations: ConfirmationTokenDto[];
 }
@@ -320,6 +385,7 @@ export interface InstallPlanDto {
   alternative_search: AlternativeSearchDto;
   orphan_suggestions: OrphanSuggestionDto[];
   rejected_confirmations: RejectedConfirmationDto[];
+  profile_snapshot?: ProfileInstalledSnapshotDto | null;
 }
 
 function isPlanDto(value: unknown): value is InstallPlanDto {

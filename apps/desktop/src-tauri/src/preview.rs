@@ -10,7 +10,8 @@ use std::{
 
 use modhub::{
     dependencies::{
-        EvidenceStatus, RelationContext, RelationKind, RelationOrigin, RelationTarget,
+        DependencyObservation, EvidenceStatus, RelationContext, RelationKind, RelationOrigin,
+        RelationTarget,
         compatibility::{
             Assessment, Code as CompatCode, Field as CompatField, Inputs,
             Metadata as CompatMetadata, Side, State as CompatState, Subject,
@@ -24,38 +25,41 @@ use modhub::{
                 ChannelPolicy, ConfirmationReason, ConfirmationRejection, ConfirmationRequirement,
                 ConfirmationToken, ConflictReason, CoverageGap, CoverageGapReason, DependentImpact,
                 DependentKind, FreshnessCheck, FreshnessSnapshot, InstallPlan, InstallationPolicy,
-                InstalledArtifactRef, InstalledOrigin, InstalledRecord, InstalledSnapshot,
-                ManualDownload, ManualReason, OrphanSuggestion, PinMode, PlanStatus,
-                ProposedAction, ReconciledAction, ReconciledActionKind, ReconciliationRequest,
+                InstalledArtifactRef, InstalledOrigin, InstalledSnapshot, ManualDownload,
+                ManualReason, OrphanSuggestion, PinMode, PlanStatus, ProposedAction,
+                ReconciledAction, ReconciledActionKind, ReconciliationRequest,
                 RejectedConfirmation, RelationshipChoice, RemovalRequest, RemoveReason,
                 ReplaceReason, ReverseDependencyCoverage, ReverseDependencyImpact,
-                SnapshotFingerprint, StaleReason, VersionOrder, VersionOrderUncertainty,
-                compute_freshness_snapshot,
+                SnapshotFingerprint, SnapshotIntegrity, StaleReason, VersionOrder,
+                VersionOrderUncertainty, compute_freshness_snapshot_with_state_digest,
             },
         },
     },
     error::{AppError, ErrorCode},
     jobs::{JobId, JobManager, JobOutcome, JobProgress},
+    lockfile::{ProfileInstalledSnapshot, SnapshotWarning},
     matching::{Artifact, catalog::Membership},
+    profiles::{ProfileId, ProfileLoader},
     providers::{
         ContentKind, ContentProvider, ExternalKey, FileId, GameVersion, Loader, ProjectId,
-        Provenance, ReleaseChannel, Source, SourceError, SourceId, VersionId,
+        Provenance, ReleaseChannel, Source, SourceId, VersionId,
     },
 };
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use crate::storage::Storage;
+
 const MAX_ROOTS: usize = 64;
-const MAX_INSTALLED_ENTRIES: usize = 256;
 const MAX_REMOVALS: usize = 64;
 const MAX_CONFIRMATIONS: usize = 64;
 const MAX_RELATIONSHIP_CHOICES: usize = 64;
 const MAX_SHORT_TEXT: usize = 128;
 const MAX_CONSTRAINT_TEXT: usize = 512;
 const MAX_KEY_TEXT: usize = 512;
-const MAX_HEX_LEN: usize = 128;
 
 struct ActivePreview {
     run_id: u64,
@@ -74,6 +78,10 @@ pub(crate) struct PreviewService {
 impl PreviewService {
     pub(crate) fn new() -> Self {
         Self::default()
+    }
+
+    pub(crate) fn child_cancellation_token(&self) -> CancellationToken {
+        self.closed.child_token()
     }
 
     pub(crate) fn cancel(&self, revision: Uuid, jobs: &JobManager) {
@@ -114,6 +122,7 @@ impl PreviewService {
         request: PreviewRequest,
         providers: Vec<Arc<dyn ContentProvider>>,
         memberships: Vec<Membership>,
+        storage: Option<Storage>,
         jobs: &JobManager,
     ) -> Result<InstallPlanDto, AppError> {
         if self.closed.is_cancelled() {
@@ -123,6 +132,12 @@ impl PreviewService {
             ));
         }
         let validated = ValidatedPreviewRequest::validate(request, "preview_installation")?;
+        if validated.profile_id.is_some() && storage.is_none() {
+            return Err(AppError::new(
+                ErrorCode::StorageUnavailable,
+                "preview_installation",
+            ));
+        }
         let revision = validated.revision;
         let run_id = self.next_run_id.fetch_add(1, Ordering::Relaxed) + 1;
         let cancel = self.closed.child_token();
@@ -163,9 +178,14 @@ impl PreviewService {
                 c2.cancel();
             });
 
-            let result =
-                execute_validated_preview(&validated, &providers, &memberships, combined.clone())
-                    .await;
+            let result = execute_validated_preview(
+                &validated,
+                &providers,
+                &memberships,
+                storage.as_ref(),
+                combined.clone(),
+            )
+            .await;
 
             combined.cancel();
             w1.abort();
@@ -184,15 +204,14 @@ impl PreviewService {
                     )));
                     Ok(JobOutcome::Cancelled)
                 }
-                Err(error) if cancelled || matches!(error, SourceError::Cancelled) => {
+                Err(error) if cancelled || is_cancelled_app_error(&error) => {
                     let _ = tx.send(Err(AppError::new(
                         ErrorCode::ProviderCancelled,
                         "preview_installation",
                     )));
                     Ok(JobOutcome::Cancelled)
                 }
-                Err(error) => {
-                    let app_error = AppError::from(error);
+                Err(app_error) => {
                     let _ = tx.send(Err(app_error.clone()));
                     Err(app_error)
                 }
@@ -244,38 +263,62 @@ impl PreviewService {
         result
     }
 
-    pub(crate) fn verify_freshness(
+    pub(crate) async fn verify_freshness(
         &self,
         request: VerifyFreshnessRequest,
         memberships: &[Membership],
+        storage: Option<&Storage>,
     ) -> Result<FreshnessCheckDto, AppError> {
         let expected = parse_freshness_snapshot(request.expected, "verify_preview_freshness")?;
         let validated =
             ValidatedPreviewRequest::validate(request.request, "verify_preview_freshness")?;
+
+        let (
+            game_version,
+            loader,
+            loader_version,
+            installed_snapshot,
+            metadata,
+            observations,
+            state_digest,
+            snapshot_integrity,
+        ) = resolve_trusted_inputs(
+            &validated,
+            storage,
+            self.child_cancellation_token(),
+            "verify_preview_freshness",
+        )
+        .await?;
+
         let resolve_request = ResolveRequest {
             revision: validated.revision,
             roots: &validated.roots,
-            game_version: validated.game_version.clone(),
-            loader: validated.loader.clone(),
+            game_version,
+            loader,
             memberships,
-            observations: &[],
+            observations: &observations,
         };
         let inputs = Inputs {
-            loader_version: validated.loader_version.clone(),
+            loader_version,
             java_version: validated.java_version.clone(),
             side: validated.side,
             installed: &[],
-            metadata: validated.metadata.clone(),
+            metadata,
         };
         let reconciliation = ReconciliationRequest {
             policy: &validated.policy,
             relationship_choices: &validated.relationship_choices,
-            snapshot: &validated.installed_snapshot,
+            snapshot: &installed_snapshot,
             removals: &validated.removals,
             confirmations: &validated.confirmations,
         };
-        let current = compute_freshness_snapshot(&resolve_request, &inputs, &reconciliation)
-            .map_err(AppError::from)?;
+        let current = compute_freshness_snapshot_with_state_digest(
+            &resolve_request,
+            &inputs,
+            &reconciliation,
+            state_digest.as_deref(),
+        )
+        .map_err(AppError::from)?;
 
         let mut reasons = Vec::new();
         if expected.revision != current.revision {
@@ -296,6 +339,12 @@ impl PreviewService {
                 actual: current.snapshot_fingerprint.clone(),
             });
         }
+        if !snapshot_integrity.complete {
+            reasons.push(StaleReason::IncompleteSnapshot);
+        }
+        if snapshot_integrity.stale {
+            reasons.push(StaleReason::ConcurrentModification);
+        }
         let check = if reasons.is_empty() {
             FreshnessCheck::Fresh
         } else {
@@ -312,44 +361,314 @@ impl PreviewService {
     }
 }
 
-async fn execute_validated_preview(
+fn is_cancelled_app_error(error: &AppError) -> bool {
+    serde_json::to_value(error)
+        .ok()
+        .and_then(|v| v.get("code").and_then(|c| c.as_str()).map(str::to_owned))
+        .is_some_and(|code| code == "PROVIDER_CANCELLED")
+}
+
+fn profile_loader_to_provider_loader(loader: ProfileLoader) -> Loader {
+    match loader {
+        ProfileLoader::Vanilla => Loader::Other("vanilla".to_owned()),
+        ProfileLoader::Fabric => Loader::Fabric,
+        ProfileLoader::Forge => Loader::Forge,
+        ProfileLoader::NeoForge => Loader::NeoForge,
+        ProfileLoader::Quilt => Loader::Quilt,
+    }
+}
+
+fn build_context_state_digest(
+    snapshot_fingerprint: Option<&str>,
+    datapack_world: Option<&str>,
+) -> Option<String> {
+    if snapshot_fingerprint.is_none() && datapack_world.is_none() {
+        return None;
+    }
+    let mut hasher = Sha256::new();
+    hasher.update(b"modhub.preview_context.v1\0");
+    match snapshot_fingerprint {
+        Some(fp) => {
+            hasher.update([1u8]);
+            hasher.update((fp.len() as u64).to_le_bytes());
+            hasher.update(fp.as_bytes());
+        }
+        None => hasher.update([0u8]),
+    }
+    match datapack_world {
+        Some(world) => {
+            hasher.update([1u8]);
+            hasher.update((world.len() as u64).to_le_bytes());
+            hasher.update(world.as_bytes());
+        }
+        None => hasher.update([0u8]),
+    }
+    Some(hex::encode(hasher.finalize()))
+}
+
+#[allow(clippy::type_complexity)]
+async fn resolve_trusted_inputs(
+    validated: &ValidatedPreviewRequest,
+    storage: Option<&Storage>,
+    cancel: CancellationToken,
+    op: &'static str,
+) -> Result<
+    (
+        GameVersion,
+        Loader,
+        Option<String>,
+        InstalledSnapshot,
+        BTreeMap<Subject, Vec<CompatMetadata>>,
+        Vec<DependencyObservation>,
+        Option<String>,
+        SnapshotIntegrity,
+    ),
+    AppError,
+> {
+    if let Some(profile_id) = validated.profile_id {
+        let storage = storage.ok_or_else(|| AppError::new(ErrorCode::StorageUnavailable, op))?;
+        let resolved = storage
+            .profile_snapshots()
+            .scan_profile(profile_id.as_uuid(), cancel)
+            .await?;
+        let game_version = GameVersion(
+            ExternalKey::try_from(resolved.profile.game_version.clone())
+                .map_err(|_| AppError::new(ErrorCode::ProfileStorageFailed, op))?,
+        );
+        let loader = profile_loader_to_provider_loader(resolved.profile.loader);
+        let loader_version = resolved.profile.loader_version.clone();
+        let installed = resolved.snapshot.to_resolver_snapshot();
+        // Trusted lockfile/local metadata overrides any frontend `kind` hint for known projects.
+        let mut metadata = validated.metadata.clone();
+        for project in resolved.project_kinds.keys() {
+            metadata.remove(&Subject::Project(project.clone()));
+        }
+        for (subject, records) in resolved.local_metadata {
+            metadata.entry(subject).or_default().extend(records);
+        }
+        let integrity = SnapshotIntegrity {
+            complete: resolved.snapshot.complete,
+            stale: resolved.snapshot.stale,
+        };
+        let digest = build_context_state_digest(
+            Some(&resolved.snapshot.state_fingerprint),
+            validated.datapack_world.as_deref(),
+        );
+        Ok((
+            game_version,
+            loader,
+            loader_version,
+            installed,
+            metadata,
+            resolved.local_observations,
+            digest,
+            integrity,
+        ))
+    } else {
+        let digest = build_context_state_digest(None, validated.datapack_world.as_deref());
+        Ok((
+            validated.game_version.clone(),
+            validated.loader.clone(),
+            validated.loader_version.clone(),
+            InstalledSnapshot::default(),
+            validated.metadata.clone(),
+            Vec::new(),
+            digest,
+            SnapshotIntegrity::default(),
+        ))
+    }
+}
+
+#[cfg(test)]
+pub(crate) async fn execute_profile_preview_plan(
+    request: PreviewRequest,
+    providers: &[Arc<dyn ContentProvider>],
+    memberships: &[Membership],
+    storage: Option<&Storage>,
+    cancel: CancellationToken,
+) -> Result<
+    (
+        InstallPlan,
+        Option<ProfileInstalledSnapshot>,
+        BTreeMap<ProjectId, ContentKind>,
+        Option<String>,
+    ),
+    AppError,
+> {
+    let validated = ValidatedPreviewRequest::validate(request, "preview_installation")?;
+    execute_validated_preview_plan(&validated, providers, memberships, storage, cancel).await
+}
+
+async fn execute_validated_preview_plan(
     validated: &ValidatedPreviewRequest,
     providers: &[Arc<dyn ContentProvider>],
     memberships: &[Membership],
+    storage: Option<&Storage>,
     cancel: CancellationToken,
-) -> Result<InstallPlanDto, SourceError> {
+) -> Result<
+    (
+        InstallPlan,
+        Option<ProfileInstalledSnapshot>,
+        BTreeMap<ProjectId, ContentKind>,
+        Option<String>,
+    ),
+    AppError,
+> {
+    let mut project_kinds = validated.project_kinds.clone();
+
+    let (
+        game_version,
+        loader,
+        loader_version,
+        installed_snapshot,
+        metadata,
+        observations,
+        mut profile_snapshot,
+        anchor,
+    ) = if let Some(profile_id) = validated.profile_id {
+        let storage = storage
+            .ok_or_else(|| AppError::new(ErrorCode::StorageUnavailable, "preview_installation"))?;
+        let resolved = storage
+            .profile_snapshots()
+            .scan_profile(profile_id.as_uuid(), cancel.clone())
+            .await?;
+        let game_version = GameVersion(
+            ExternalKey::try_from(resolved.profile.game_version.clone()).map_err(|_| {
+                AppError::new(ErrorCode::ProfileStorageFailed, "preview_installation")
+            })?,
+        );
+        let loader = profile_loader_to_provider_loader(resolved.profile.loader);
+        let loader_version = resolved.profile.loader_version.clone();
+        let installed = resolved.snapshot.to_resolver_snapshot();
+        let mut merged_meta = validated.metadata.clone();
+        // Trusted lockfile/local kinds always take precedence over untrusted frontend hints.
+        for (project, kind) in resolved.project_kinds {
+            merged_meta.remove(&Subject::Project(project.clone()));
+            project_kinds.insert(project, kind);
+        }
+        for (subject, records) in resolved.local_metadata {
+            merged_meta.entry(subject).or_default().extend(records);
+        }
+        (
+            game_version,
+            loader,
+            loader_version,
+            installed,
+            merged_meta,
+            resolved.local_observations,
+            Some(resolved.snapshot),
+            Some(resolved.anchor),
+        )
+    } else {
+        (
+            validated.game_version.clone(),
+            validated.loader.clone(),
+            validated.loader_version.clone(),
+            InstalledSnapshot::default(),
+            validated.metadata.clone(),
+            Vec::new(),
+            None,
+            None,
+        )
+    };
+
+    let snapshot_integrity =
+        profile_snapshot
+            .as_ref()
+            .map_or_else(SnapshotIntegrity::default, |s| SnapshotIntegrity {
+                complete: s.complete,
+                stale: s.stale,
+            });
+    let state_digest = build_context_state_digest(
+        profile_snapshot
+            .as_ref()
+            .map(|s| s.state_fingerprint.as_str()),
+        validated.datapack_world.as_deref(),
+    );
+
     let provider_refs: Vec<&dyn ContentProvider> = providers.iter().map(|p| p.as_ref()).collect();
-    let resolver = Resolver::new(provider_refs, ResolveLimits::default())?;
+    let resolver =
+        Resolver::new(provider_refs, ResolveLimits::default()).map_err(AppError::from)?;
     let resolve_request = ResolveRequest {
         revision: validated.revision,
         roots: &validated.roots,
-        game_version: validated.game_version.clone(),
-        loader: validated.loader.clone(),
+        game_version,
+        loader,
         memberships,
-        observations: &[],
+        observations: &observations,
     };
     let inputs = Inputs {
-        loader_version: validated.loader_version.clone(),
+        loader_version,
         java_version: validated.java_version.clone(),
         side: validated.side,
         installed: &[],
-        metadata: validated.metadata.clone(),
+        metadata,
     };
     let reconciliation = ReconciliationRequest {
         policy: &validated.policy,
         relationship_choices: &validated.relationship_choices,
-        snapshot: &validated.installed_snapshot,
+        snapshot: &installed_snapshot,
         removals: &validated.removals,
         confirmations: &validated.confirmations,
     };
-    let plan = resolver
-        .preview_reconciliation(resolve_request, &inputs, &reconciliation, cancel)
-        .await?;
+    let mut plan = resolver
+        .preview_profile_reconciliation(
+            resolve_request,
+            &inputs,
+            &reconciliation,
+            snapshot_integrity,
+            state_digest.as_deref(),
+            cancel.clone(),
+        )
+        .await
+        .map_err(AppError::from)?;
 
+    // Post-resolution consistency check: detect files/lockfile/profile revision
+    // changes that occurred while the Resolver was fetching metadata or planning.
+    if let (Some(storage), Some(anchor), Some(snap)) =
+        (storage, anchor.as_ref(), profile_snapshot.as_mut())
+        && !snap.stale
+    {
+        let consistent = storage
+            .profile_snapshots()
+            .verify_consistency(anchor, &cancel)
+            .await?;
+        if !consistent {
+            snap.stale = true;
+            snap.complete = false;
+            if !snap
+                .warnings
+                .contains(&SnapshotWarning::ConcurrentChangeDetected)
+            {
+                snap.warnings
+                    .push(SnapshotWarning::ConcurrentChangeDetected);
+            }
+            plan = plan.with_concurrent_change();
+        }
+    }
+
+    Ok((
+        plan,
+        profile_snapshot,
+        project_kinds,
+        validated.datapack_world.clone(),
+    ))
+}
+
+async fn execute_validated_preview(
+    validated: &ValidatedPreviewRequest,
+    providers: &[Arc<dyn ContentProvider>],
+    memberships: &[Membership],
+    storage: Option<&Storage>,
+    cancel: CancellationToken,
+) -> Result<InstallPlanDto, AppError> {
+    let (plan, profile_snapshot, project_kinds, datapack_world) =
+        execute_validated_preview_plan(validated, providers, memberships, storage, cancel).await?;
     Ok(project_plan(
         &plan,
-        &validated.project_kinds,
-        validated.datapack_world.as_deref(),
+        &project_kinds,
+        datapack_world.as_deref(),
+        profile_snapshot,
     ))
 }
 
@@ -361,6 +680,11 @@ async fn execute_validated_preview(
 #[serde(deny_unknown_fields)]
 pub(crate) struct PreviewRequest {
     pub revision: Uuid,
+    /// Optional target profile UUID. When present, profile environment, lockfile,
+    /// and installed files are loaded strictly by the trusted Rust backend.
+    /// Untrusted frontend assertions about installed files are forbidden.
+    #[serde(default)]
+    pub profile_id: Option<Uuid>,
     pub game_version: String,
     pub loader: Loader,
     #[serde(default)]
@@ -377,8 +701,6 @@ pub(crate) struct PreviewRequest {
     pub policy: PreviewPolicyInput,
     #[serde(default)]
     pub relationship_choices: Vec<RelationshipChoiceDto>,
-    #[serde(default)]
-    pub installed_snapshot: Option<InstalledSnapshotInput>,
     #[serde(default)]
     pub removals: Vec<RemovalRequestInput>,
     #[serde(default)]
@@ -680,37 +1002,6 @@ impl From<PinMode> for PinModeDto {
 }
 
 #[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct InstalledRecordInput {
-    pub key: String,
-    #[serde(default)]
-    pub selection: Option<SelectionDto>,
-    #[serde(default)]
-    pub version_number: Option<String>,
-    pub filename: String,
-    #[serde(default)]
-    pub sha256: Option<String>,
-    pub in_lockfile: bool,
-    pub origin: InstalledOriginDto,
-    #[serde(default)]
-    pub pin: PinModeDto,
-    #[serde(default)]
-    pub locally_modified: bool,
-    #[serde(default)]
-    pub explicit: bool,
-    #[serde(default)]
-    pub kind: Option<ContentKind>,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct InstalledSnapshotInput {
-    pub profile_revision: Uuid,
-    #[serde(default)]
-    pub entries: Vec<InstalledRecordInput>,
-}
-
-#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields, tag = "kind", rename_all = "snake_case")]
 pub(crate) enum RemovalRequestInput {
     ByKey { key: String },
@@ -743,6 +1034,7 @@ impl From<&ConfirmationToken> for ConfirmationTokenDto {
 
 struct ValidatedPreviewRequest {
     revision: Uuid,
+    profile_id: Option<ProfileId>,
     game_version: GameVersion,
     loader: Loader,
     loader_version: Option<String>,
@@ -752,7 +1044,6 @@ struct ValidatedPreviewRequest {
     roots: Vec<Selection>,
     policy: InstallationPolicy,
     relationship_choices: BTreeSet<RelationshipChoice>,
-    installed_snapshot: InstalledSnapshot,
     removals: Vec<RemovalRequest>,
     confirmations: Vec<ActionConfirmation>,
     metadata: BTreeMap<Subject, Vec<CompatMetadata>>,
@@ -765,6 +1056,11 @@ impl ValidatedPreviewRequest {
         if input.revision.get_version() != Some(uuid::Version::Random) {
             return Err(invalid());
         }
+        let profile_id = input
+            .profile_id
+            .map(ProfileId::from_uuid)
+            .transpose()
+            .map_err(|_| invalid())?;
         if !safe_text(&input.game_version, 1, 64) {
             return Err(invalid());
         }
@@ -859,81 +1155,7 @@ impl ValidatedPreviewRequest {
             relationship_choices.insert(parsed);
         }
 
-        let installed_snapshot = match input.installed_snapshot {
-            None => InstalledSnapshot::default(),
-            Some(snap) => {
-                if snap.entries.len() > MAX_INSTALLED_ENTRIES {
-                    return Err(invalid());
-                }
-                let mut entries = Vec::with_capacity(snap.entries.len());
-                for entry in snap.entries {
-                    if !safe_text(&entry.key, 1, MAX_KEY_TEXT)
-                        || !safe_text(&entry.filename, 1, MAX_KEY_TEXT)
-                    {
-                        return Err(invalid());
-                    }
-                    if let Some(ref ver) = entry.version_number
-                        && !safe_text(ver, 1, MAX_SHORT_TEXT)
-                    {
-                        return Err(invalid());
-                    }
-                    if let Some(ref hash) = entry.sha256
-                        && !valid_hex(hash, 16, MAX_HEX_LEN)
-                    {
-                        return Err(invalid());
-                    }
-                    if let Some(ref kind) = entry.kind
-                        && !valid_content_kind(kind)
-                    {
-                        return Err(invalid());
-                    }
-                    let selection = match entry.selection {
-                        None => None,
-                        Some(sel) => {
-                            if !valid_source_id(&sel.project.0)
-                                || !valid_source_id(&sel.version.0)
-                                || sel.project.0.source() != sel.version.0.source()
-                            {
-                                return Err(invalid());
-                            }
-                            if let Some(ref file) = sel.file
-                                && (file.version != sel.version
-                                    || !valid_external_key(&file.external_file))
-                            {
-                                return Err(invalid());
-                            }
-                            if let Some(ref kind) = entry.kind {
-                                project_kinds.insert(sel.project.clone(), kind.clone());
-                            }
-                            Some(Selection {
-                                project: sel.project,
-                                version: sel.version,
-                                file: sel.file,
-                            })
-                        }
-                    };
-                    entries.push(InstalledRecord {
-                        key: entry.key,
-                        selection,
-                        version_number: entry.version_number,
-                        filename: entry.filename,
-                        sha256: entry.sha256,
-                        in_lockfile: entry.in_lockfile,
-                        origin: entry.origin.into(),
-                        pin: entry.pin.into(),
-                        locally_modified: entry.locally_modified,
-                        explicit: entry.explicit,
-                        provenance: Provenance::default(),
-                    });
-                }
-                InstalledSnapshot {
-                    profile_revision: snap.profile_revision,
-                    entries,
-                }
-            }
-        };
-
-        if roots.is_empty() && installed_snapshot.entries.is_empty() {
+        if roots.is_empty() && profile_id.is_none() {
             return Err(invalid());
         }
 
@@ -975,6 +1197,7 @@ impl ValidatedPreviewRequest {
 
         Ok(Self {
             revision: input.revision,
+            profile_id,
             game_version,
             loader: input.loader,
             loader_version: input.loader_version,
@@ -984,7 +1207,6 @@ impl ValidatedPreviewRequest {
             roots,
             policy,
             relationship_choices,
-            installed_snapshot,
             removals,
             confirmations,
             metadata,
@@ -1294,6 +1516,10 @@ fn stale_reason_code(reason: &StaleReason) -> String {
         StaleReason::MissingConfirmations { .. } => "missing_confirmations",
         StaleReason::RejectedConfirmations { .. } => "rejected_confirmations",
         StaleReason::PlanBlocked => "plan_blocked",
+        StaleReason::IncompleteSnapshot => "incomplete_snapshot",
+        StaleReason::ConcurrentModification => "concurrent_modification",
+        StaleReason::IncompleteGraph => "incomplete_graph",
+        StaleReason::UnavailableArtifacts { .. } => "unavailable_artifacts",
     }
     .to_owned()
 }
@@ -1567,12 +1793,14 @@ pub(crate) struct InstallPlanDto {
     pub alternative_search: AlternativeSearchDto,
     pub orphan_suggestions: Vec<OrphanSuggestionDto>,
     pub rejected_confirmations: Vec<RejectedConfirmationDto>,
+    pub profile_snapshot: Option<ProfileInstalledSnapshot>,
 }
 
 fn project_plan(
     plan: &InstallPlan,
     project_kinds: &BTreeMap<ProjectId, ContentKind>,
     datapack_world: Option<&str>,
+    profile_snapshot: Option<ProfileInstalledSnapshot>,
 ) -> InstallPlanDto {
     let mut datapack_world_required = false;
     let actions: Vec<ReconciledActionDto> = plan
@@ -1716,6 +1944,7 @@ fn project_plan(
         alternative_search,
         orphan_suggestions,
         rejected_confirmations,
+        profile_snapshot,
     }
 }
 

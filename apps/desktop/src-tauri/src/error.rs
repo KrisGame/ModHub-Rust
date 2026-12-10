@@ -35,6 +35,7 @@ pub enum ErrorCode {
     ProfileRevisionMismatch,
     ProfileInvalidState,
     ProfileStorageFailed,
+    DraftStorageFailed,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -110,6 +111,7 @@ impl AppError {
             ErrorCode::ProfileStorageFailed => {
                 ("PROFILE_STORAGE_FAILED", "error.profile_storage_failed")
             }
+            ErrorCode::DraftStorageFailed => ("DRAFT_STORAGE_FAILED", "error.draft_storage_failed"),
         };
         let correlation_id = format!(
             "ipc-{}",

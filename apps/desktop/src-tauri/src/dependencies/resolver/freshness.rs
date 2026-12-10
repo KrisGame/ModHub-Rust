@@ -47,6 +47,21 @@ pub struct FreshnessSnapshot {
     pub snapshot_fingerprint: SnapshotFingerprint,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SnapshotIntegrity {
+    pub complete: bool,
+    pub stale: bool,
+}
+
+impl Default for SnapshotIntegrity {
+    fn default() -> Self {
+        Self {
+            complete: true,
+            stale: false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum StaleReason {
     RevisionMismatch {
@@ -68,6 +83,12 @@ pub enum StaleReason {
         count: usize,
     },
     PlanBlocked,
+    IncompleteSnapshot,
+    ConcurrentModification,
+    IncompleteGraph,
+    UnavailableArtifacts {
+        count: usize,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -144,6 +165,18 @@ pub fn compute_freshness_snapshot(
     inputs: &Inputs<'_>,
     reconciliation: &ReconciliationRequest<'_>,
 ) -> Result<FreshnessSnapshot, SourceError> {
+    compute_freshness_snapshot_with_state_digest(request, inputs, reconciliation, None)
+}
+
+/// Compute the deterministic `FreshnessSnapshot` binding an optional full
+/// profile snapshot state digest (covering missing/disabled files, lockfile
+/// health, and completeness) into `snapshot_fingerprint`.
+pub fn compute_freshness_snapshot_with_state_digest(
+    request: &ResolveRequest<'_>,
+    inputs: &Inputs<'_>,
+    reconciliation: &ReconciliationRequest<'_>,
+    state_digest: Option<&str>,
+) -> Result<FreshnessSnapshot, SourceError> {
     const MAX_BOUNDED_NODES: usize = 2_048;
     if request.memberships.len() > MAX_MEMBERSHIPS
         || request.observations.len() > MAX_EXTRA_OBSERVATIONS
@@ -174,6 +207,7 @@ pub fn compute_freshness_snapshot(
         reconciliation.snapshot.profile_revision,
         &entries,
         reconciliation.removals,
+        state_digest,
     ))
 }
 
@@ -187,6 +221,7 @@ pub(super) fn build_freshness_snapshot(
     profile_revision: Uuid,
     entries: &[InstalledRecord],
     removals: &[RemovalRequest],
+    state_digest: Option<&str>,
 ) -> FreshnessSnapshot {
     let mut hasher = CanonicalHasher::new("modhub.install_plan.snapshot.v1");
     hasher.bytes(request.revision.as_bytes());
@@ -277,6 +312,11 @@ pub(super) fn build_freshness_snapshot(
     hasher.usize(obs_hashes.len());
     for digest in obs_hashes {
         hasher.str(&digest);
+    }
+
+    if let Some(state_digest) = state_digest {
+        hasher.tag("profile.snapshot.state_digest.v1");
+        hasher.str(state_digest);
     }
 
     FreshnessSnapshot {

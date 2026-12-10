@@ -36,7 +36,7 @@ const sampleRequest: PreviewRequest = {
     replace_compatible_installed: false,
   },
   relationship_choices: [],
-  installed_snapshot: null,
+  profile_id: null,
   removals: [],
   confirmations: [],
 };

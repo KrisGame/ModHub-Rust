@@ -13,7 +13,6 @@ import type {
   ContentKind,
   FileId,
   InstallPlanDto,
-  InstalledSnapshotInput,
   PreviewLoader,
   PreviewPolicyInput,
   PreviewRequest,
@@ -35,6 +34,7 @@ export interface DraftSelection {
 
 export interface DraftState {
   revision: string;
+  profileId: string | null;
   gameVersion: string;
   loader: PreviewLoader;
   side: PreviewSide | null;
@@ -42,7 +42,6 @@ export interface DraftState {
   selections: DraftSelection[];
   policy: PreviewPolicyInput;
   relationshipChoices: RelationshipChoiceDto[];
-  installedSnapshot: InstalledSnapshotInput | null;
   removals: RemovalRequestInput[];
   confirmations: ConfirmationTokenDto[];
 }
@@ -62,6 +61,7 @@ export function createInitialDraftState(
 ): DraftState {
   return {
     revision: crypto.randomUUID(),
+    profileId: null,
     gameVersion: "1.21.1",
     loader: "fabric",
     side: "client",
@@ -69,7 +69,6 @@ export function createInitialDraftState(
     selections: [],
     policy: defaultDraftPolicy(),
     relationshipChoices: [],
-    installedSnapshot: null,
     removals: [],
     confirmations: [],
     ...overrides,
@@ -90,17 +89,14 @@ export function relationshipChoiceKey(choice: RelationshipChoiceDto): string {
 }
 
 export function hasPreviewInputs(state: DraftState): boolean {
-  return (
-    state.selections.length > 0 ||
-    (state.installedSnapshot !== null &&
-      state.installedSnapshot.entries.length > 0)
-  );
+  return state.selections.length > 0 || state.profileId !== null;
 }
 
 export function buildPreviewRequest(state: DraftState): PreviewRequest {
   const world = state.datapackWorld.trim();
   return {
     revision: state.revision,
+    profile_id: state.profileId,
     game_version: state.gameVersion.trim() || "1.21.1",
     loader: state.loader,
     side: state.side,
@@ -113,7 +109,6 @@ export function buildPreviewRequest(state: DraftState): PreviewRequest {
     })),
     policy: state.policy,
     relationship_choices: state.relationshipChoices,
-    installed_snapshot: state.installedSnapshot,
     removals: state.removals,
     confirmations: state.confirmations,
   };

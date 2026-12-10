@@ -4,6 +4,7 @@ use tauri::ipc::{InvokeBody, Request};
 use uuid::Uuid;
 
 use crate::{
+    StorageState,
     catalog::Catalog,
     error::AppError,
     preview::{
@@ -46,14 +47,16 @@ fn parse<T: serde::de::DeserializeOwned>(
 pub(crate) async fn preview_installation(
     preview: State<'_, PreviewService>,
     catalog: State<'_, Catalog>,
+    storage: State<'_, StorageState>,
     jobs: State<'_, JobManager>,
     request: Request<'_>,
 ) -> Result<InstallPlanDto, AppError> {
     let args: PreviewArgs = parse(request, "preview_installation")?;
     let providers = catalog.preview_providers();
     let memberships = catalog.preview_memberships();
+    let storage = storage.inner().as_ref().ok().cloned();
     preview
-        .run_preview(args.request, providers, memberships, jobs.inner())
+        .run_preview(args.request, providers, memberships, storage, jobs.inner())
         .await
 }
 
@@ -72,12 +75,16 @@ pub(crate) fn cancel_installation_preview(
 }
 
 #[tauri::command]
-pub(crate) fn verify_preview_freshness(
+pub(crate) async fn verify_preview_freshness(
     preview: State<'_, PreviewService>,
     catalog: State<'_, Catalog>,
+    storage: State<'_, StorageState>,
     request: Request<'_>,
 ) -> Result<FreshnessCheckDto, AppError> {
     let args: VerifyFreshnessArgs = parse(request, "verify_preview_freshness")?;
     let memberships = catalog.preview_memberships();
-    preview.verify_freshness(args.request, &memberships)
+    let storage = storage.inner().as_ref().ok();
+    preview
+        .verify_freshness(args.request, &memberships, storage)
+        .await
 }

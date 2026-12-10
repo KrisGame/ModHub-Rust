@@ -59,6 +59,7 @@ pub(super) fn normalize(
     let mut versions = Vec::new();
     let mut loaders = Vec::new();
     let mut dependencies = Vec::new();
+    let mut declared_mod_ids = Vec::new();
     let mut raw = serde_json::Map::new();
     for descriptor in &manifests {
         collect(
@@ -66,6 +67,7 @@ pub(super) fn normalize(
             &mut title,
             &mut versions,
             &mut dependencies,
+            &mut declared_mod_ids,
             &version_id,
         )?;
         if !loaders.contains(&descriptor.loader) {
@@ -155,6 +157,7 @@ pub(super) fn normalize(
         version,
         file,
         dependencies,
+        declared_mod_ids,
     })
 }
 
@@ -192,6 +195,7 @@ fn collect(
     title: &mut Option<String>,
     versions: &mut Vec<Option<String>>,
     dependencies: &mut Vec<Dependency>,
+    declared_mod_ids: &mut Vec<String>,
     origin: &VersionId,
 ) -> Result<(), SourceError> {
     let raw = &descriptor.raw;
@@ -203,6 +207,7 @@ fn collect(
             {
                 return Ok(());
             }
+            push_mod_id(raw.get("id").and_then(Value::as_str), declared_mod_ids);
             add_mod(raw, "name", title, versions);
             for (name, kind) in [
                 ("depends", DependencyKind::Required),
@@ -236,6 +241,7 @@ fn collect(
                 .get("quilt_loader")
                 .filter(|value| value.is_object())
                 .ok_or(SourceError::InvalidResponse)?;
+            push_mod_id(loader.get("id").and_then(Value::as_str), declared_mod_ids);
             add_mod(loader, "id", title, versions);
             if let Some(name) = loader
                 .pointer("/metadata/name")
@@ -270,6 +276,7 @@ fn collect(
                 let Some(mod_id) = entry.get("modId").and_then(Value::as_str) else {
                     continue;
                 };
+                push_mod_id(Some(mod_id), declared_mod_ids);
                 for dependency in raw
                     .get("dependencies")
                     .and_then(|table| table.get(mod_id))
@@ -308,6 +315,16 @@ fn collect(
     Ok(())
 }
 
+fn push_mod_id(raw: Option<&str>, out: &mut Vec<String>) {
+    if let Some(id) = raw
+        .map(str::trim)
+        .filter(|id| !id.is_empty() && id.len() <= 128 && !id.chars().any(char::is_control))
+        && !out.iter().any(|existing| existing == id)
+    {
+        out.push(id.to_owned());
+    }
+}
+
 fn add_mod(
     value: &Value,
     label: &str,
@@ -325,7 +342,13 @@ fn add_mod(
         value
             .get("version")
             .and_then(Value::as_str)
-            .filter(|version| !version.trim().is_empty() && !version.contains("${"))
+            .map(str::trim)
+            .filter(|version| {
+                !version.is_empty()
+                    && version.len() <= 128
+                    && !version.contains("${")
+                    && !version.chars().any(char::is_control)
+            })
             .map(str::to_owned),
     );
 }

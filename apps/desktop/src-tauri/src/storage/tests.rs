@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use sqlx::Connection;
 use sqlx::sqlite::SqliteConnection;
 use tauri::async_runtime::block_on;
@@ -77,7 +79,7 @@ fn fresh_migration_constraints_and_reopen() {
                 .fetch_all(&reopened.pool)
                 .await
                 .unwrap();
-        assert_eq!(migrations, [1, 2, 3]);
+        assert_eq!(migrations, [1, 2, 3, 4]);
         let mut connection = reopened.pool.acquire().await.unwrap();
         assert_setting(&mut connection).await;
         drop(connection);
@@ -86,22 +88,22 @@ fn fresh_migration_constraints_and_reopen() {
 }
 
 #[test]
-fn upgrade_from_previous_schema_preserves_settings_and_adds_profiles() {
+fn upgrade_from_previous_schema_preserves_settings_and_profiles_and_adds_drafts() {
     let (_root, paths) = fixture();
     let legacy_dir = tempfile::tempdir().unwrap();
-    std::fs::copy(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/migrations/0001_settings.sql"),
-        legacy_dir.path().join("0001_settings.sql"),
-    )
-    .unwrap();
-    std::fs::copy(
-        concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/migrations/0002_matching_decisions.sql"
-        ),
-        legacy_dir.path().join("0002_matching_decisions.sql"),
-    )
-    .unwrap();
+    for file in [
+        "0001_settings.sql",
+        "0002_matching_decisions.sql",
+        "0003_profiles.sql",
+    ] {
+        std::fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("migrations")
+                .join(file),
+            legacy_dir.path().join(file),
+        )
+        .unwrap();
+    }
 
     block_on(async {
         let legacy = Migrator::new(legacy_dir.path()).await.unwrap();
@@ -109,12 +111,29 @@ fn upgrade_from_previous_schema_preserves_settings_and_adds_profiles() {
             .await
             .unwrap();
         put_setting(&old_storage.pool).await;
+        let created_profile = old_storage
+            .profiles()
+            .create(modhub::profiles::CreateProfileInput {
+                name: "Pre-migration Fabric".into(),
+                description: "retained across migration".into(),
+                icon: None,
+                game_version: "1.21.1".into(),
+                loader: modhub::profiles::ProfileLoader::Fabric,
+                loader_version: Some("0.16.4".into()),
+                java_selection: None,
+                jvm_memory_mb: Some(4096),
+                jvm_args: vec!["-XX:+UseG1GC".into()],
+                resolution: None,
+                account_ref: None,
+            })
+            .await
+            .unwrap();
         let old_versions: Vec<i64> =
             sqlx::query_scalar("SELECT version FROM _sqlx_migrations WHERE success")
                 .fetch_all(&old_storage.pool)
                 .await
                 .unwrap();
-        assert_eq!(old_versions, [1, 2]);
+        assert_eq!(old_versions, [1, 2, 3]);
         old_storage.close().await;
 
         let upgraded = Storage::open(&paths).await.unwrap();
@@ -123,13 +142,26 @@ fn upgrade_from_previous_schema_preserves_settings_and_adds_profiles() {
                 .fetch_all(&upgraded.pool)
                 .await
                 .unwrap();
-        assert_eq!(new_versions, [1, 2, 3]);
+        assert_eq!(new_versions, [1, 2, 3, 4]);
         let mut conn = upgraded.pool.acquire().await.unwrap();
         assert_setting(&mut conn).await;
         drop(conn);
 
-        let profiles = upgraded.profiles().list(true).await.unwrap();
-        assert!(profiles.is_empty());
+        let retained = upgraded
+            .profiles()
+            .get(created_profile.id.as_uuid())
+            .await
+            .unwrap();
+        assert_eq!(retained.name, "Pre-migration Fabric");
+        assert_eq!(retained.revision, created_profile.revision);
+        assert_eq!(
+            upgraded
+                .drafts()
+                .get(Some(created_profile.id.as_uuid()))
+                .await
+                .unwrap(),
+            modhub::drafts::DraftLoadOutcome::NotFound
+        );
         upgraded.close().await;
     });
 }
@@ -146,7 +178,7 @@ fn concurrent_initializations_apply_migration_once() {
             .fetch_one(&second.pool)
             .await
             .unwrap();
-        assert_eq!(count, 3);
+        assert_eq!(count, 4);
         first.close().await;
         second.close().await;
     });
@@ -210,7 +242,7 @@ fn failing_upgrade_rolls_back_and_keeps_previous_database() {
             .fetch_all(&storage.pool)
             .await
             .unwrap();
-        assert_eq!(versions, [1, 2, 3]);
+        assert_eq!(versions, [1, 2, 3, 4]);
         let mut connection = storage.pool.acquire().await.unwrap();
         assert_setting(&mut connection).await;
         drop(connection);

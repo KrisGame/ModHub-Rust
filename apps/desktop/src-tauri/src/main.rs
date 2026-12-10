@@ -4,6 +4,7 @@ mod app_info;
 mod app_paths;
 mod catalog;
 mod catalog_ipc;
+mod drafts_ipc;
 mod jobs_ipc;
 mod preview;
 mod preview_ipc;
@@ -39,6 +40,10 @@ fn with_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builde
         preview_ipc::preview_installation,
         preview_ipc::cancel_installation_preview,
         preview_ipc::verify_preview_freshness,
+        drafts_ipc::get_build_draft,
+        drafts_ipc::save_build_draft,
+        drafts_ipc::delete_build_draft,
+        drafts_ipc::get_profile_snapshot,
         profiles_ipc::list_profiles,
         profiles_ipc::get_profile,
         profiles_ipc::create_profile,
@@ -264,7 +269,10 @@ mod tests {
             .build(tauri::generate_context!())
             .unwrap();
         let jobs = modhub::jobs::JobManager::new();
+        let paths = super::app_paths::AppPaths::from_root(root.path()).unwrap();
+        let storage = tauri::async_runtime::block_on(super::storage::Storage::open(&paths));
         app.manage(jobs.clone());
+        app.manage::<super::StorageState>(storage);
         app.manage(super::catalog::Catalog::new(None));
         app.manage(super::preview::PreviewService::new());
         let window = |label| {
@@ -289,6 +297,23 @@ mod tests {
         });
         let err =
             get_ipc_response(&main, request("preview_installation", unknown_field)).unwrap_err();
+        assert_eq!(err["code"], "INVALID_REQUEST");
+
+        // Untrusted frontend `installed_snapshot` assertion is rejected
+        let forged_installed = json!({
+            "request": {
+                "revision": id,
+                "game_version": "1.21.1",
+                "loader": "fabric",
+                "roots": [],
+                "installed_snapshot": {
+                    "profile_revision": id,
+                    "entries": []
+                }
+            }
+        });
+        let err =
+            get_ipc_response(&main, request("preview_installation", forged_installed)).unwrap_err();
         assert_eq!(err["code"], "INVALID_REQUEST");
 
         // Cancel preview accepts valid v4 UUID and rejects nil UUID
@@ -348,7 +373,141 @@ mod tests {
                 .shutdown(&jobs);
             app.state::<super::catalog::Catalog>().shutdown().await;
             jobs.shutdown().await;
+            if let Ok(storage) = app.state::<super::StorageState>().inner() {
+                storage.close().await;
+            }
         });
+    }
+
+    #[test]
+    fn drafts_and_snapshot_ipc_validates_payload_and_scope() {
+        use serde_json::json;
+        use tauri::Manager;
+
+        let root = tempfile::tempdir().unwrap();
+        let paths = super::app_paths::AppPaths::from_root(root.path()).unwrap();
+        let storage = tauri::async_runtime::block_on(super::storage::Storage::open(&paths));
+        assert!(storage.is_ok());
+
+        let app = super::with_commands(mock_builder())
+            .build(tauri::generate_context!())
+            .unwrap();
+        app.manage::<super::StorageState>(storage);
+        app.manage(super::preview::PreviewService::new());
+        let window = |label| {
+            WebviewWindowBuilder::new(&app, label, WebviewUrl::default())
+                .data_directory(root.path().join(label))
+                .build()
+                .unwrap()
+        };
+        let main = window("main");
+        let other = window("other");
+
+        let invoke_ok = |cmd: &str, payload: serde_json::Value| -> serde_json::Value {
+            get_ipc_response(&main, request(cmd, payload))
+                .unwrap()
+                .deserialize()
+                .unwrap()
+        };
+
+        // Create a profile via IPC
+        let created = invoke_ok(
+            "create_profile",
+            json!({
+                "profile": {
+                    "name": "Snapshot IPC Profile",
+                    "game_version": "1.21.1",
+                    "loader": "fabric",
+                    "loader_version": "0.16.4"
+                }
+            }),
+        );
+        let profile_id = created["id"].as_str().unwrap().to_owned();
+
+        // Empty draft returns not_found
+        let initial = invoke_ok("get_build_draft", json!({ "profile_id": profile_id }));
+        assert_eq!(initial["status"], "not_found");
+
+        // Confirmations and raw provider metadata are rejected on save_build_draft
+        let bad_confirm = get_ipc_response(
+            &main,
+            request(
+                "save_build_draft",
+                json!({
+                    "draft": {
+                        "profile_id": profile_id,
+                        "draft_revision": uuid::Uuid::new_v4(),
+                        "game_version": "1.21.1",
+                        "loader": "fabric",
+                        "confirmations": []
+                    }
+                }),
+            ),
+        )
+        .unwrap_err();
+        assert_eq!(bad_confirm["code"], "INVALID_REQUEST");
+
+        // Save, read, snapshot, and delete via IPC
+        let draft_rev = uuid::Uuid::new_v4();
+        let saved = invoke_ok(
+            "save_build_draft",
+            json!({
+                "draft": {
+                    "profile_id": profile_id,
+                    "draft_revision": draft_rev,
+                    "game_version": "1.21.1",
+                    "loader": "fabric",
+                    "selections": [{
+                        "project": { "source": "modrinth", "id": "sodium" },
+                        "version": { "source": "modrinth", "id": "v1" },
+                        "pin": "version"
+                    }]
+                }
+            }),
+        );
+        assert_eq!(saved["schema_version"], 1);
+        assert_eq!(saved["profile_revision"], created["revision"]);
+
+        let loaded = invoke_ok("get_build_draft", json!({ "profile_id": profile_id }));
+        assert_eq!(loaded["status"], "loaded");
+        assert_eq!(loaded["recalculation_required"], true);
+        assert_eq!(loaded["profile_revision_changed"], false);
+
+        let snap = invoke_ok("get_profile_snapshot", json!({ "profile_id": profile_id }));
+        assert_eq!(snap["profile_id"], profile_id);
+        assert_eq!(snap["complete"], true);
+        assert_eq!(snap["stale"], false);
+        assert_eq!(snap["lockfile"]["status"], "missing");
+
+        let deleted = invoke_ok("delete_build_draft", json!({ "profile_id": profile_id }));
+        assert_eq!(deleted["deleted"], true);
+
+        // Non-main window and remote origin denied for all 4 new commands
+        let dummy = uuid::Uuid::new_v4();
+        for (command, payload) in [
+            ("get_build_draft", json!({ "profile_id": dummy })),
+            (
+                "save_build_draft",
+                json!({
+                    "draft": {
+                        "draft_revision": dummy,
+                        "game_version": "1.21.1",
+                        "loader": "fabric"
+                    }
+                }),
+            ),
+            ("delete_build_draft", json!({ "profile_id": dummy })),
+            ("get_profile_snapshot", json!({ "profile_id": dummy })),
+        ] {
+            assert!(get_ipc_response(&other, request(command, payload.clone())).is_err());
+            let mut remote = request(command, payload);
+            remote.url = "https://example.invalid".parse().unwrap();
+            assert!(get_ipc_response(&main, remote).is_err());
+        }
+
+        if let Ok(storage) = app.state::<super::StorageState>().inner() {
+            tauri::async_runtime::block_on(storage.close());
+        }
     }
 
     #[test]
@@ -365,6 +524,7 @@ mod tests {
             .build(tauri::generate_context!())
             .unwrap();
         app.manage::<super::StorageState>(storage);
+        app.manage(super::preview::PreviewService::new());
         let window = |label| {
             WebviewWindowBuilder::new(&app, label, WebviewUrl::default())
                 .data_directory(root.path().join(label))
