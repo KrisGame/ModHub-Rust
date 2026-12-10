@@ -119,6 +119,42 @@ pub struct LocalProvider {
 }
 
 impl LocalProvider {
+    pub fn inspect_import(
+        filename: &str,
+        bytes: &[u8],
+        cancel: &CancellationToken,
+    ) -> Result<LocalFileInspection, SourceError> {
+        if !archive::safe_component(filename) || filename.len() > 255 {
+            return Err(SourceError::InvalidRequest);
+        }
+        if bytes.len() as u64 > archive::ARCHIVE_LIMIT {
+            return Err(SourceError::LocalLimitExceeded);
+        }
+        let mut sha256 = sha2::Sha256::new();
+        let mut sha1 = sha1::Sha1::new();
+        let mut sha512 = Sha512::new();
+        for chunk in bytes.chunks(32 * 1024) {
+            check_cancel(cancel)?;
+            sha256.update(chunk);
+            sha1.update(chunk);
+            sha512.update(chunk);
+        }
+        let archive = archive::inspect(&mut std::io::Cursor::new(bytes), cancel);
+        finish_file_inspection(
+            PathBuf::from(filename),
+            ReadFileBytes {
+                filename: filename.to_owned(),
+                bytes: Vec::new(),
+                size: bytes.len() as u64,
+                sha256: hex::encode(sha256.finalize()),
+                sha1: hex::encode(sha1.finalize()),
+                sha512: hex::encode(sha512.finalize()),
+                modified_ns: None,
+            },
+            archive,
+        )
+    }
+
     /// The caller supplies a trusted, already authorized root. Every component
     /// below it is opened relative to a directory handle with no link following.
     pub async fn index(
@@ -393,7 +429,15 @@ fn build_file_inspection(
     read: ReadFileBytes,
     cancel: &CancellationToken,
 ) -> Result<LocalFileInspection, SourceError> {
-    let archive_result = archive::inspect(&mut std::io::Cursor::new(read.bytes), cancel);
+    let archive_result = archive::inspect(&mut std::io::Cursor::new(&read.bytes), cancel);
+    finish_file_inspection(relative_path, read, archive_result)
+}
+
+fn finish_file_inspection(
+    relative_path: PathBuf,
+    read: ReadFileBytes,
+    archive_result: Result<archive::Archive, SourceError>,
+) -> Result<LocalFileInspection, SourceError> {
     let archive = match archive_result {
         Ok(archive) => archive,
         Err(SourceError::Cancelled) => return Err(SourceError::Cancelled),

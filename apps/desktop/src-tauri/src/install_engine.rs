@@ -3,7 +3,13 @@
 //! `ProfileSnapshotService`, and the durable SQLite install journal
 //! (§11.3, INST-02–05, DEP-07, DEP-09).
 
+mod local;
 mod recovery;
+
+pub(crate) use local::{
+    ActivityPreview, ActivityRequest, ImportLocalRequest, ImportLocalResult, MAX_IMPORT_BYTES,
+    SetActivityRequest,
+};
 
 use std::{
     collections::{BTreeMap, HashSet},
@@ -230,6 +236,7 @@ struct PreparedTransaction {
     lockfile_had_previous: bool,
     lockfile_backup_rel_path: Option<String>,
     lockfile_backup_sha256: Option<String>,
+    local_entry: Option<LockfileEntry>,
 }
 
 struct PinnedCacheGuard {
@@ -718,45 +725,7 @@ impl InstallEngine {
             return Err(AppError::new(ErrorCode::ProviderCancelled, OP));
         }
 
-        let profile = self.0.storage.profiles().get(profile_id.as_uuid()).await?;
-        self.0.runtime_guard.check_not_running(&profile)?;
-        match profile.state {
-            ProfileState::Draft | ProfileState::Ready => {}
-            ProfileState::Running | ProfileState::Installing | ProfileState::Deleting => {
-                return Err(AppError::new(ErrorCode::ProfileLocked, OP));
-            }
-            ProfileState::NeedsRepair => {
-                return Err(AppError::new(ErrorCode::ProfileNeedsRepair, OP));
-            }
-            ProfileState::Archived => {
-                return Err(AppError::new(ErrorCode::ProfileInvalidState, OP));
-            }
-        }
-
-        if let Some(item) = self
-            .0
-            .storage
-            .install()
-            .inspect_incomplete_for_profile(profile_id)
-            .await?
-            .into_iter()
-            .next()
-        {
-            match item {
-                crate::storage::install::JournalInspectItem::Valid { tx, .. }
-                    if tx.state == InstallTransactionState::NeedsRepair =>
-                {
-                    return Err(AppError::new(ErrorCode::ProfileNeedsRepair, OP));
-                }
-                crate::storage::install::JournalInspectItem::UnsupportedVersion { .. }
-                | crate::storage::install::JournalInspectItem::Corrupted { .. } => {
-                    return Err(AppError::new(ErrorCode::ProfileNeedsRepair, OP));
-                }
-                crate::storage::install::JournalInspectItem::Valid { .. } => {
-                    return Err(AppError::new(ErrorCode::ProfileLocked, OP));
-                }
-            }
-        }
+        let profile = self.editable_profile(profile_id, OP).await?;
 
         if let Some(expected_rev) = request.context.expected_profile_revision
             && profile.revision != expected_rev
@@ -794,44 +763,130 @@ impl InstallEngine {
         self.check_pre_download_disk_budget(&ops, backup_bytes, staging_bytes, download_bytes_opt)
             .await?;
 
-        let source_revision = profile.revision;
-        let target_revision = Uuid::new_v4();
-        let source_state = profile.state;
+        let prepared = PreparedTransaction {
+            tx_id,
+            source_revision: profile.revision,
+            target_revision: Uuid::new_v4(),
+            source_state: profile.state,
+            profile,
+            ops,
+            counts,
+            total_download_bytes: download_bytes_opt,
+            backup_bytes,
+            staging_bytes,
+            lockfile_had_previous: false,
+            lockfile_backup_rel_path: None,
+            lockfile_backup_sha256: None,
+            local_entry: None,
+        };
+        self.create_journal(
+            &prepared,
+            request.plan.revision(),
+            request.plan.freshness().snapshot_fingerprint.0.clone(),
+            request.context.datapack_world.clone(),
+        )
+        .await?;
+        Ok(prepared)
+    }
 
-        let new_ops: Vec<NewInstallOp> = ops
-            .iter()
-            .map(|op| NewInstallOp {
-                op_index: op.op_index,
-                action_kind: op.action_kind,
-                content_kind: op.content_kind.clone(),
-                target_project: op.target.as_ref().map(|s| s.project.clone()),
-                target_version: op.target.as_ref().map(|s| s.version.clone()),
-                target_file_id: op.target.as_ref().and_then(|s| s.file.clone()),
-                target_version_number: op.target_version_number.clone(),
-                target_provenance: op.target_provenance.clone(),
-                installed_entry_id: op.installed_entry.as_ref().map(|e| e.key.clone()),
-                installed_origin: op.installed_entry.as_ref().map(|e| e.origin),
-                installed_pin: op.installed_entry.as_ref().map(|e| e.pin),
-                explicit: op.explicit,
-                source_rel_path: op.source_rel_path.clone(),
-                target_rel_path: op.target_rel_path.clone(),
-                expected_size: op.target_file.as_ref().and_then(|f| f.size_bytes),
-                expected_sha256: op.expected_hashes.sha256.clone(),
-                expected_sha1: op.expected_hashes.sha1.clone(),
-                expected_sha512: op.expected_hashes.sha512.clone(),
-            })
-            .collect();
+    async fn editable_profile(
+        &self,
+        profile_id: ProfileId,
+        op: &'static str,
+    ) -> Result<Profile, AppError> {
+        let profile = self.0.storage.profiles().get(profile_id.as_uuid()).await?;
+        self.0.runtime_guard.check_not_running(&profile)?;
+        match profile.state {
+            ProfileState::Draft | ProfileState::Ready => {}
+            ProfileState::Running | ProfileState::Installing | ProfileState::Deleting => {
+                return Err(AppError::new(ErrorCode::ProfileLocked, op));
+            }
+            ProfileState::NeedsRepair => {
+                return Err(AppError::new(ErrorCode::ProfileNeedsRepair, op));
+            }
+            ProfileState::Archived => {
+                return Err(AppError::new(ErrorCode::ProfileInvalidState, op));
+            }
+        }
+
+        if let Some(item) = self
+            .0
+            .storage
+            .install()
+            .inspect_incomplete_for_profile(profile_id)
+            .await?
+            .into_iter()
+            .next()
+        {
+            match item {
+                crate::storage::install::JournalInspectItem::Valid { tx, .. }
+                    if tx.state == InstallTransactionState::NeedsRepair =>
+                {
+                    return Err(AppError::new(ErrorCode::ProfileNeedsRepair, op));
+                }
+                crate::storage::install::JournalInspectItem::UnsupportedVersion { .. }
+                | crate::storage::install::JournalInspectItem::Corrupted { .. } => {
+                    return Err(AppError::new(ErrorCode::ProfileNeedsRepair, op));
+                }
+                crate::storage::install::JournalInspectItem::Valid { .. } => {
+                    return Err(AppError::new(ErrorCode::ProfileLocked, op));
+                }
+            }
+        }
+
+        Ok(profile)
+    }
+
+    async fn create_journal(
+        &self,
+        prepared: &PreparedTransaction,
+        plan_revision: Uuid,
+        plan_fingerprint: String,
+        datapack_world: Option<String>,
+    ) -> Result<(), AppError> {
+        let new_ops: Vec<NewInstallOp> =
+            prepared
+                .ops
+                .iter()
+                .map(|op| NewInstallOp {
+                    op_index: op.op_index,
+                    action_kind: op.action_kind,
+                    content_kind: op.content_kind.clone(),
+                    target_project: op.target.as_ref().map(|s| s.project.clone()),
+                    target_version: op.target.as_ref().map(|s| s.version.clone()),
+                    target_file_id: op.target.as_ref().and_then(|s| s.file.clone()),
+                    target_version_number: op.target_version_number.clone(),
+                    target_provenance: op.target_provenance.clone(),
+                    installed_entry_id: op.installed_entry.as_ref().map(|e| e.key.clone()),
+                    installed_origin: op.installed_entry.as_ref().map(|e| e.origin),
+                    installed_pin: op.installed_entry.as_ref().map(|e| e.pin),
+                    explicit: op.explicit,
+                    source_rel_path: op.source_rel_path.clone(),
+                    target_rel_path: op.target_rel_path.clone(),
+                    expected_size: op.target_file.as_ref().and_then(|f| f.size_bytes).or_else(
+                        || {
+                            prepared
+                                .local_entry
+                                .as_ref()
+                                .and_then(|entry| entry.size_bytes)
+                        },
+                    ),
+                    expected_sha256: op.expected_hashes.sha256.clone(),
+                    expected_sha1: op.expected_hashes.sha1.clone(),
+                    expected_sha512: op.expected_hashes.sha512.clone(),
+                })
+                .collect();
 
         let new_tx = NewInstallTransaction {
-            id: tx_id,
-            profile_id,
+            id: prepared.tx_id,
+            profile_id: prepared.profile.id,
             job_id: self.current_job_id(),
-            source_revision,
-            target_revision,
-            source_profile_state: source_state,
-            plan_revision: request.plan.revision(),
-            plan_fingerprint: request.plan.freshness().snapshot_fingerprint.0.clone(),
-            datapack_world: request.context.datapack_world.clone(),
+            source_revision: prepared.source_revision,
+            target_revision: prepared.target_revision,
+            source_profile_state: prepared.source_state,
+            plan_revision,
+            plan_fingerprint,
+            datapack_world,
             ops: new_ops,
         };
         self.0.storage.install().create_transaction(&new_tx).await?;
@@ -841,21 +896,7 @@ impl InstallEngine {
             .fault_injector
             .check(FaultPoint::AfterJournalCreate)?;
 
-        Ok(PreparedTransaction {
-            tx_id,
-            profile,
-            source_revision,
-            target_revision,
-            source_state,
-            ops,
-            counts,
-            total_download_bytes: download_bytes_opt,
-            backup_bytes,
-            staging_bytes,
-            lockfile_had_previous: false,
-            lockfile_backup_rel_path: None,
-            lockfile_backup_sha256: None,
-        })
+        Ok(())
     }
 
     fn verify_plan_against_snapshot(
@@ -1517,6 +1558,7 @@ impl InstallEngine {
             let op_idx = op.op_index;
             let exp_sha = art.sha256.clone();
             let limits = self.0.config.archive_limits;
+            let stage_cancel = cancel.clone();
             let staged_meta = tauri::async_runtime::spawn_blocking(move || {
                 paths.stage_verified_artifact_file(
                     pid,
@@ -1526,6 +1568,7 @@ impl InstallEngine {
                     expected_size,
                     &exp_sha,
                     &limits,
+                    &stage_cancel,
                 )
             })
             .await
@@ -1744,7 +1787,20 @@ impl InstallEngine {
                         .clone()
                         .ok_or_else(|| (AppError::new(ErrorCode::InvalidRequest, OP), None))?;
                     let src_rel = op.source_rel_path.clone();
+                    let local_hash = prepared
+                        .local_entry
+                        .as_ref()
+                        .and_then(|entry| entry.hashes.sha256.clone());
                     tauri::async_runtime::spawn_blocking(move || {
+                        if let Some(local_hash) = local_hash {
+                            return paths.apply_local_staged_file(
+                                pid,
+                                tx_id,
+                                &target_rel,
+                                src_rel.as_deref(),
+                                &local_hash,
+                            );
+                        }
                         paths.apply_staged_file_to_game(
                             pid,
                             tx_id,
@@ -2044,6 +2100,10 @@ impl InstallEngine {
             if !op.action_kind.needs_artifact() {
                 continue;
             }
+            if let Some(ref entry) = prepared.local_entry {
+                lockfile.entries.push(entry.clone());
+                break;
+            }
             let target = op
                 .target
                 .as_ref()
@@ -2227,6 +2287,21 @@ impl InstallEngine {
             if !op.action_kind.mutates_disk() {
                 continue;
             }
+            let local = op.is_local_content();
+            if local
+                && op.staged_rel_path.is_some()
+                && let Some(expected) = op.backup_sha256.clone()
+            {
+                let paths = self.0.storage.paths().clone();
+                let verified = tauri::async_runtime::spawn_blocking(move || {
+                    paths.verify_local_quarantine(profile_id, tx_id, &expected)
+                })
+                .await
+                .map_err(|_| AppError::new(ErrorCode::InstallStorageFailed, OP))??;
+                if !verified {
+                    return Err(AppError::new(ErrorCode::InstallConflict, OP));
+                }
+            }
             let should_remove_target = match op.op_state {
                 InstallOpState::Applied => true,
                 InstallOpState::Staged | InstallOpState::BackedUp => {
@@ -2240,6 +2315,17 @@ impl InstallEngine {
                 let exp_sha = op.actual_sha256.clone();
                 let fail_on_mismatch = op.op_state == InstallOpState::Applied;
                 tauri::async_runtime::spawn_blocking(move || {
+                    if local {
+                        let hash = exp_sha
+                            .as_deref()
+                            .ok_or_else(|| AppError::new(ErrorCode::HashMismatch, OP))?;
+                        return paths.remove_owned_local_target(
+                            profile_id,
+                            tx_id,
+                            &target_clone,
+                            hash,
+                        );
+                    }
                     paths.remove_game_file_if_exists_for_rollback(
                         profile_id,
                         &target_clone,
@@ -2256,6 +2342,15 @@ impl InstallEngine {
             {
                 let paths = self.0.storage.paths().clone();
                 tauri::async_runtime::spawn_blocking(move || {
+                    if local {
+                        return paths.restore_local_backup(
+                            profile_id,
+                            tx_id,
+                            &backup_rel,
+                            &backup_sha,
+                            &source_rel,
+                        );
+                    }
                     paths.restore_backup_to_game(
                         profile_id,
                         tx_id,
@@ -2535,6 +2630,14 @@ fn content_kind_to_download_kind(kind: &ContentKind) -> DownloadKind {
 fn compute_file_hashes(
     file: &mut std::fs::File,
 ) -> Result<(u64, String, String, String), AppError> {
+    compute_file_hashes_bounded(file, u64::MAX, None)
+}
+
+fn compute_file_hashes_bounded(
+    file: &mut std::fs::File,
+    limit: u64,
+    cancel: Option<&CancellationToken>,
+) -> Result<(u64, String, String, String), AppError> {
     use sha1::Sha1;
     use sha2::{Digest, Sha256, Sha512};
     use std::io::{Read, Seek, SeekFrom};
@@ -2547,6 +2650,12 @@ fn compute_file_hashes(
     let mut buf = [0u8; 64 * 1024];
     let mut total = 0u64;
     loop {
+        if cancel.is_some_and(CancellationToken::is_cancelled) {
+            return Err(AppError::new(
+                ErrorCode::ProviderCancelled,
+                "hash_cached_artifact",
+            ));
+        }
         let n = file
             .read(&mut buf)
             .map_err(|_| AppError::new(ErrorCode::LocalReadFailed, "hash_cached_artifact"))?;
@@ -2558,6 +2667,12 @@ fn compute_file_hashes(
         h1.update(slice);
         h512.update(slice);
         total = total.saturating_add(n as u64);
+        if total > limit {
+            return Err(AppError::new(
+                ErrorCode::HashMismatch,
+                "hash_cached_artifact",
+            ));
+        }
     }
     Ok((
         total,

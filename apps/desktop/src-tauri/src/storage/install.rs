@@ -1659,6 +1659,22 @@ fn validate_journal_ops(ops: &[InstallOpRecord]) -> bool {
     true
 }
 
+impl InstallOpRecord {
+    pub(crate) fn is_local_content(&self) -> bool {
+        if self.action_kind == InstallOpAction::Install && self.target_project.is_none() {
+            return true;
+        }
+        if self.action_kind != InstallOpAction::Replace {
+            return false;
+        }
+        let (Some(source), Some(target)) = (&self.source_rel_path, &self.target_rel_path) else {
+            return false;
+        };
+        source.strip_suffix(modhub::lockfile::DISABLED_SUFFIX) == Some(target.as_str())
+            || target.strip_suffix(modhub::lockfile::DISABLED_SUFFIX) == Some(source.as_str())
+    }
+}
+
 #[allow(dead_code)]
 fn content_kind_str(kind: &ContentKind) -> &str {
     match kind {

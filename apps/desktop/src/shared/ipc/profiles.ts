@@ -261,9 +261,13 @@ export async function restoreProfile(
 
 export async function deleteProfile(
   request: DeleteProfileInput,
+  confirmRecoveryLoss = false,
 ): Promise<IpcResult<DeleteProfileResult>> {
   try {
-    const data = await invoke<unknown>("delete_profile", { request });
+    const data = await invoke<unknown>("delete_profile", {
+      request,
+      ...(confirmRecoveryLoss ? { confirm_recovery_loss: true } : {}),
+    });
     if (
       !isRecord(data) ||
       typeof data.id !== "string" ||

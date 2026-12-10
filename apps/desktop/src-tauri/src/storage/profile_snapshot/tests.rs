@@ -49,6 +49,54 @@ use crate::{
     storage::{Storage, profile_snapshot::ProfileScanOptions},
 };
 
+#[test]
+fn paged_snapshot_accepts_large_synthetic_profiles() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = AppPaths::from_root(temp.path()).unwrap();
+    block_on(async {
+        let storage = Storage::open(&paths).await.unwrap();
+        let profile = storage
+            .profiles()
+            .create(create_fabric_profile("Paged scan"))
+            .await
+            .unwrap();
+        let mods = paths
+            .verify_profile_dir(profile.id)
+            .unwrap()
+            .game
+            .join("mods");
+        let bytes = make_fabric_jar("fixture", "Snapshot fixture", "1.0.0");
+        let cases = if let Ok(count) = std::env::var("MODHUB_SCAN_BENCH_FILES") {
+            vec![count.parse().unwrap()]
+        } else {
+            vec![100, 256, 500, 1000]
+        };
+        let mut previous = 0;
+        for count in cases {
+            for index in previous..count {
+                std::fs::write(mods.join(format!("mod-{index:04}.jar")), &bytes).unwrap();
+            }
+            let start = Instant::now();
+            let result = storage
+                .profile_snapshots()
+                .scan_profile(profile.id.as_uuid(), CancellationToken::new())
+                .await
+                .unwrap();
+            println!(
+                "scan files={count} elapsed_ms={}",
+                start.elapsed().as_millis()
+            );
+            assert!(
+                result.snapshot.complete && !result.snapshot.stale && !result.snapshot.truncated
+            );
+            assert_eq!(result.snapshot.counts.untracked, count);
+            assert_eq!(result.anchor.listing.len(), count);
+            previous = count;
+        }
+        storage.close().await;
+    });
+}
+
 fn mr_project(id: &str) -> ProjectId {
     ProjectId(SourceId::Modrinth(
         ExternalKey::try_from(id.to_owned()).unwrap(),

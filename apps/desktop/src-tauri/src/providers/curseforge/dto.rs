@@ -45,6 +45,22 @@ pub(super) struct Response<T> {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct FingerprintMatches {
+    #[serde(default)]
+    pub(super) exact_matches: Vec<FingerprintMatch>,
+    #[serde(default)]
+    pub(super) exact_fingerprints: Vec<u32>,
+    #[serde(default)]
+    pub(super) partial_matches: Vec<FingerprintMatch>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct FingerprintMatch {
+    pub(super) file: FileDto,
+}
+
+#[derive(Deserialize)]
 pub(super) struct Paged<T> {
     pub(super) data: Vec<T>,
     pagination: PaginationDto,
@@ -396,6 +412,14 @@ pub(crate) struct ProjectFilePolicy {
 }
 
 impl FileDto {
+    pub(super) fn fingerprint(&self) -> Option<u32> {
+        self.metadata
+            .get("fileFingerprint")?
+            .as_u64()?
+            .try_into()
+            .ok()
+    }
+
     fn validate(&self) -> Result<(), SourceError> {
         if self.game_id.is_some_and(|id| id != 432) {
             return Err(SourceError::InvalidResponse);

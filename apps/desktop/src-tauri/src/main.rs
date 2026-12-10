@@ -8,8 +8,10 @@ mod downloads_manager;
 mod drafts_ipc;
 mod install_engine;
 mod jobs_ipc;
+mod local_lookup;
 mod preview;
 mod preview_ipc;
+mod profile_watcher;
 mod profiles_ipc;
 mod settings_ipc;
 mod storage;
@@ -54,6 +56,12 @@ fn with_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builde
         drafts_ipc::save_build_draft,
         drafts_ipc::delete_build_draft,
         drafts_ipc::get_profile_snapshot,
+        drafts_ipc::list_profile_worlds,
+        drafts_ipc::import_local_content,
+        drafts_ipc::preview_content_activity,
+        drafts_ipc::set_content_activity,
+        drafts_ipc::watch_profile_content,
+        local_lookup::identify_local_content,
         profiles_ipc::list_profiles,
         profiles_ipc::get_profile,
         profiles_ipc::create_profile,
@@ -220,6 +228,9 @@ fn main() {
                 }
                 let app = app.clone();
                 tauri::async_runtime::spawn(async move {
+                    if let Ok(storage) = app.state::<StorageState>().inner() {
+                        storage.profile_watcher().shutdown().await;
+                    }
                     if let Some(ie) = app.state::<InstallEngineState>().inner() {
                         ie.shutdown().await;
                     }

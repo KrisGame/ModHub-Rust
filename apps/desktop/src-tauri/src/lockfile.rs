@@ -293,6 +293,7 @@ pub struct ProfileInstalledEntry {
     /// Relative path under `profiles/<uuid>/game/` (never a host path).
     pub relative_path: String,
     pub filename: String,
+    pub metadata_title: Option<String>,
     pub enabled: bool,
     pub present_on_disk: bool,
     pub in_lockfile: bool,

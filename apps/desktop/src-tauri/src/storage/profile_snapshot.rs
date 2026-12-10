@@ -26,7 +26,7 @@ use modhub::{
         ContentKind, SourceError,
         local::{
             LocalFileFailureKind, LocalFileInspection, LocalMetadataStatus, LocalProvider,
-            LocalScanLimitReason, LocalScanLimits,
+            LocalScanLimitReason, LocalScanLimits, LocalScanOutcome,
         },
     },
 };
@@ -39,13 +39,31 @@ use crate::{
     app_paths::{
         AppPaths, ContentEnumLimits, DiscoveredContentFile, LockfileQuickStat, LockfileReadBytes,
     },
+    profile_watcher::ProfileWatcher,
     storage::profiles::ProfileService,
 };
 
-#[derive(Clone, Copy, Debug, Default)]
+const PROFILE_SCAN_PAGE_FILES: usize = 64;
+const PROFILE_SCAN_PAGE_BYTES: u64 = 512 * 1024 * 1024;
+const PROFILE_SCAN_OPERATION_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct ProfileScanOptions {
     pub(crate) enum_limits: ContentEnumLimits,
     pub(crate) local_limits: LocalScanLimits,
+}
+
+impl Default for ProfileScanOptions {
+    fn default() -> Self {
+        Self {
+            enum_limits: ContentEnumLimits::default(),
+            local_limits: LocalScanLimits {
+                max_files: modhub::lockfile::MAX_LOCKFILE_ENTRIES,
+                max_total_bytes: PROFILE_SCAN_OPERATION_BYTES,
+                ..LocalScanLimits::default()
+            },
+        }
+    }
 }
 
 /// Captured pre-scan state used to verify that neither the profile revision,
@@ -57,6 +75,7 @@ pub(crate) struct ProfileConsistencyAnchor {
     pub(crate) lockfile_stat: LockfileQuickStat,
     pub(crate) listing: Vec<(String, u64, Option<u128>)>,
     pub(crate) enum_limits: ContentEnumLimits,
+    watch_generation: Option<(Uuid, u64)>,
 }
 
 pub(crate) struct ResolvedProfileSnapshot {
@@ -72,6 +91,7 @@ pub(crate) struct ProfileSnapshotService<'a> {
     pool: &'a SqlitePool,
     paths: &'a AppPaths,
     locks: &'a ProfileLockRegistry,
+    watcher: &'a ProfileWatcher,
 }
 
 impl<'a> ProfileSnapshotService<'a> {
@@ -79,8 +99,14 @@ impl<'a> ProfileSnapshotService<'a> {
         pool: &'a SqlitePool,
         paths: &'a AppPaths,
         locks: &'a ProfileLockRegistry,
+        watcher: &'a ProfileWatcher,
     ) -> Self {
-        Self { pool, paths, locks }
+        Self {
+            pool,
+            paths,
+            locks,
+            watcher,
+        }
     }
 
     pub(crate) async fn scan_profile(
@@ -157,7 +183,8 @@ impl<'a> ProfileSnapshotService<'a> {
             return Ok(false);
         }
         let post_listing = listing_signature(&enum_res.files);
-        Ok(post_listing == anchor.listing)
+        Ok(post_listing == anchor.listing
+            && self.watcher.generation(anchor.profile_id) == anchor.watch_generation)
     }
 
     async fn scan_internal(
@@ -172,6 +199,7 @@ impl<'a> ProfileSnapshotService<'a> {
             return Err(AppError::new(ErrorCode::ProviderCancelled, OP));
         }
         let profile_id = ProfileId::from_uuid(profile_id_raw)?;
+        let watch_generation = self.watcher.generation(profile_id);
         let profile = ProfileService::new(self.pool, self.paths, self.locks)
             .get(profile_id.as_uuid())
             .await?;
@@ -309,13 +337,8 @@ impl<'a> ProfileSnapshotService<'a> {
 
         // Phase 2: inspect discovered files through `LocalProvider::inspect_files`
         // using a verified step-by-step no-follow `cap_std::fs::Dir` handle.
-        let rel_paths: Vec<PathBuf> = enum_res
-            .files
-            .iter()
-            .map(|f| PathBuf::from(&f.relative_path))
-            .collect();
-        let scan_outcome = if rel_paths.is_empty() {
-            modhub::providers::local::LocalScanOutcome::default()
+        let scan_outcome = if enum_res.files.is_empty() {
+            LocalScanOutcome::default()
         } else {
             let open_paths = self.paths.clone();
             let root_dir = tauri::async_runtime::spawn_blocking(move || {
@@ -323,7 +346,7 @@ impl<'a> ProfileSnapshotService<'a> {
             })
             .await
             .map_err(|_| AppError::new(ErrorCode::LocalReadFailed, OP))??;
-            LocalProvider::inspect_files(root_dir, rel_paths, options.local_limits, cancel.clone())
+            inspect_content_pages(root_dir, &enum_res.files, options.local_limits, &cancel)
                 .await
                 .map_err(|err| map_local_source_error(err, OP))?
         };
@@ -366,6 +389,7 @@ impl<'a> ProfileSnapshotService<'a> {
             lockfile_stat: lockfile_stat_before,
             listing: pre_listing,
             enum_limits,
+            watch_generation,
         };
 
         // Phase 3: post-scan consistency check across SQLite, lockfile.json, and game/.
@@ -539,6 +563,7 @@ impl<'a> ProfileSnapshotService<'a> {
                         content_kind: lock_entry.content_kind.clone(),
                         relative_path: disc.relative_path.clone(),
                         filename,
+                        metadata_title: None,
                         enabled,
                         present_on_disk: true,
                         in_lockfile: true,
@@ -570,6 +595,7 @@ impl<'a> ProfileSnapshotService<'a> {
                         content_kind: lock_entry.content_kind.clone(),
                         relative_path: lock_entry.relative_path.clone(),
                         filename: lock_entry.filename.clone(),
+                        metadata_title: None,
                         enabled: lock_entry.enabled,
                         present_on_disk: false,
                         in_lockfile: true,
@@ -630,6 +656,7 @@ impl<'a> ProfileSnapshotService<'a> {
                     content_kind: disc.kind.clone(),
                     relative_path: disc.relative_path.clone(),
                     filename,
+                    metadata_title: local_title(inspected),
                     enabled,
                     present_on_disk: true,
                     in_lockfile: false,
@@ -655,6 +682,7 @@ impl<'a> ProfileSnapshotService<'a> {
                     content_kind: disc.kind.clone(),
                     relative_path: disc.relative_path.clone(),
                     filename,
+                    metadata_title: None,
                     enabled,
                     present_on_disk: true,
                     in_lockfile: false,
@@ -704,6 +732,15 @@ impl<'a> ProfileSnapshotService<'a> {
             stale,
             truncated,
         );
+        let state_fingerprint = if let Some((watch_id, generation)) = watch_generation {
+            let mut digest = Sha256::new();
+            digest.update(state_fingerprint.as_bytes());
+            digest.update(watch_id.as_bytes());
+            digest.update(generation.to_le_bytes());
+            hex::encode(digest.finalize())
+        } else {
+            state_fingerprint
+        };
 
         let snapshot = ProfileInstalledSnapshot {
             profile_id,
@@ -727,6 +764,66 @@ impl<'a> ProfileSnapshotService<'a> {
             project_kinds,
         })
     }
+}
+
+async fn inspect_content_pages(
+    root: cap_std::fs::Dir,
+    files: &[DiscoveredContentFile],
+    limits: LocalScanLimits,
+    cancel: &CancellationToken,
+) -> Result<LocalScanOutcome, SourceError> {
+    let mut outcome = LocalScanOutcome::default();
+    let mut remaining_bytes = limits.max_total_bytes;
+    let mut offset = 0;
+    let end = files.len().min(limits.max_files);
+    while offset < end {
+        if cancel.is_cancelled() {
+            return Err(SourceError::Cancelled);
+        }
+        let page_budget = remaining_bytes.min(PROFILE_SCAN_PAGE_BYTES);
+        let mut estimated_bytes = 0u64;
+        let mut paths = Vec::new();
+        for file in files[offset..end].iter().take(PROFILE_SCAN_PAGE_FILES) {
+            // Oversized files are rejected by LocalProvider before reading bytes.
+            let size = if file.size_bytes <= limits.max_file_bytes {
+                file.size_bytes
+            } else {
+                0
+            };
+            estimated_bytes = estimated_bytes.saturating_add(size);
+            if estimated_bytes > page_budget && !paths.is_empty() {
+                break;
+            }
+            paths.push(PathBuf::from(&file.relative_path));
+        }
+        offset += paths.len();
+        let page = LocalProvider::inspect_files(
+            root.try_clone().map_err(|_| SourceError::LocalReadFailed)?,
+            paths,
+            LocalScanLimits {
+                max_files: PROFILE_SCAN_PAGE_FILES,
+                max_total_bytes: page_budget,
+                ..limits
+            },
+            cancel.clone(),
+        )
+        .await?;
+        for file in &page.files {
+            remaining_bytes -= file.size_bytes;
+        }
+        outcome.files.extend(page.files);
+        outcome.failures.extend(page.failures);
+        if page.truncated {
+            outcome.truncated = true;
+            outcome.limit_reason = page.limit_reason;
+            return Ok(outcome);
+        }
+    }
+    if end < files.len() {
+        outcome.truncated = true;
+        outcome.limit_reason = Some(LocalScanLimitReason::MaxFiles);
+    }
+    Ok(outcome)
 }
 
 fn build_matched_entry(
@@ -854,6 +951,7 @@ fn build_matched_entry(
         content_kind: lock_entry.content_kind.clone(),
         relative_path: actual_rel_path.to_owned(),
         filename,
+        metadata_title: local_title(inspected),
         enabled,
         present_on_disk: true,
         in_lockfile: true,
@@ -917,6 +1015,12 @@ fn sanitize_version_number(raw: Option<&str>) -> Option<String> {
     raw.map(str::trim)
         .filter(|v| !v.is_empty() && v.len() <= 128 && !v.chars().any(char::is_control))
         .map(str::to_owned)
+}
+
+fn local_title(inspection: &LocalFileInspection) -> Option<String> {
+    let title = inspection.project.as_ref()?.title.trim();
+    (!title.is_empty() && title.len() <= 256 && !title.chars().any(char::is_control))
+        .then(|| title.to_owned())
 }
 
 fn listing_signature(files: &[DiscoveredContentFile]) -> Vec<(String, u64, Option<u128>)> {

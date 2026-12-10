@@ -451,7 +451,6 @@ async fn resolve_trusted_inputs(
     }
 }
 
-#[cfg(test)]
 pub(crate) async fn execute_profile_preview_plan(
     request: PreviewRequest,
     providers: &[Arc<dyn ContentProvider>],

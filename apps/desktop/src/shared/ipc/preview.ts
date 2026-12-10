@@ -108,6 +108,7 @@ export interface ProfileInstalledEntryDto {
   content_kind: ContentKind;
   relative_path: string;
   filename: string;
+  metadata_title?: string | null;
   enabled: boolean;
   present_on_disk: boolean;
   in_lockfile: boolean;

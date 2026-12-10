@@ -132,6 +132,21 @@ Rust возвращает `INVALID_REQUEST` и `error.invalid_request` для л
 
 ## Профили
 
+### Локальный контент профиля (MH-E07-06)
+
+`get_profile_snapshot` возвращает имя из локального дескриптора в `metadata_title`, если оно доступно. Остальные поля снимка сохраняют версию, тип, источник, активность, закрепления и целостность. Клиент может использовать имя файла как подпись неизвестного контента.
+
+| Команда | Вход | Результат |
+| --- | --- | --- |
+| `list_profile_worlds` | `profile_id` | Ограниченный список `name` и `status` (`valid`, `unknown`, `unavailable`), признаки неполноты и недоступности `saves/`. |
+| `import_local_content` | Двоичное тело JAR/ZIP до 128 МиБ. Заголовок `x-modhub-import` содержит ASCII JSON с `profile_id`, `expected_revision`, `filename`, `datapack_world`. | Транзакция, имя, тип, относительный путь и уровень совместимости. Импорт сохраняет `manual` и локальные хеши. |
+| `identify_local_content` | `profile_id`, `entry_key` | По одной оценке Modrinth и CurseForge. `exact_file` содержит `file`, `probable_project` содержит `project`, `unknown` и `unavailable` не содержат ID. Результат консультативный. |
+| `preview_content_activity` | `profile_id`, `entry_key`, `enabled` | Ревизия, отпечаток снимка, покрытие, ключи затронутых файлов и причина блокировки. |
+| `set_content_activity` | `activity`, `expected_revision`, `snapshot_fingerprint` | Повторная серверная проверка зависимостей и транзакция обратимого перехода `.disabled`. |
+| `watch_profile_content` | `profile_id` для запуска или `null` для остановки. Необязательный `watch_id` ограничивает остановку выбранной подпиской. | Текущее состояние подписки. Событие `profile:content_changed` передаёт `profile_id`, `watch_id`, `generation`, `reconciliation_required`, `unavailable`. Пропуск поколения означает необходимость сверки. |
+
+Все команды доступны локальному окну `main`. Изменения проходят под блокировкой профиля и через существующий журнал. Смена содержимого делает старые снимки плана и их подтверждения неактуальными. Для `delete_profile` с `needs_repair` требуется `confirm_recovery_loss: true` наряду с обычным `request.confirm: true` и актуальной ревизией. Это удаляет изолированный каталог вместе с журналом и резервными копиями профиля.
+
 Команды доступны только локальному WebView окна `main`. Все входящие аргументы используют `#[serde(deny_unknown_fields)]`, проверяют UUID v4 и границы полей; в ответе `Profile` передаётся относительный идентификатор каталога `profiles/<uuid>` без сырых путей хоста и без секретов (`account_ref` хранит только ссылку на аккаунт).
 
 | Команда | Payload | Результат |
@@ -143,7 +158,7 @@ Rust возвращает `INVALID_REQUEST` и `error.invalid_request` для л
 | `clone_profile` | `{ request: CloneProfileInput }` | Новый профиль в состоянии `draft` с копированием `saves`/`config`/`screenshots` только по явным флагам |
 | `archive_profile` | `{ request: { id, expected_revision } }` | Перевод профиля в `archived` с ротацией `revision` |
 | `restore_profile` | `{ request: { id, expected_revision } }` | Восстановление строго из `archived` в `draft` с ротацией `revision` |
-| `delete_profile` | `{ request: { id, expected_revision, confirm: true } }` | Безопасное удаление изолированного каталога профиля и записи БД |
+| `delete_profile` | `{ request: { id, expected_revision, confirm: true }, confirm_recovery_loss?: boolean }` | Удаление изолированного каталога и записи БД. Для профиля в `needs_repair` требуется подтверждение потери данных восстановления. |
 
 Ошибки профилей используют стабильные коды `PROFILE_NOT_FOUND`, `PROFILE_LOCKED` (`retryable: true`), `PROFILE_REVISION_MISMATCH`, `PROFILE_INVALID_STATE` и `PROFILE_STORAGE_FAILED`.
 

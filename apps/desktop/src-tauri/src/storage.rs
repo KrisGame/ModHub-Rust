@@ -6,6 +6,7 @@ use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
 
 use crate::app_paths::AppPaths;
 use crate::error::{AppError, ErrorCode};
+use crate::profile_watcher::ProfileWatcher;
 use modhub::profiles::ProfileLockRegistry;
 
 pub(crate) mod downloads;
@@ -22,6 +23,7 @@ pub(crate) struct Storage {
     pool: SqlitePool,
     paths: AppPaths,
     profile_locks: ProfileLockRegistry,
+    profile_watcher: ProfileWatcher,
 }
 
 impl Storage {
@@ -70,6 +72,7 @@ impl Storage {
             pool,
             paths: paths.clone(),
             profile_locks: ProfileLockRegistry::new(),
+            profile_watcher: ProfileWatcher::default(),
         })
     }
 
@@ -111,7 +114,16 @@ impl Storage {
     }
 
     pub(crate) fn profile_snapshots(&self) -> profile_snapshot::ProfileSnapshotService<'_> {
-        profile_snapshot::ProfileSnapshotService::new(&self.pool, &self.paths, &self.profile_locks)
+        profile_snapshot::ProfileSnapshotService::new(
+            &self.pool,
+            &self.paths,
+            &self.profile_locks,
+            &self.profile_watcher,
+        )
+    }
+
+    pub(crate) fn profile_watcher(&self) -> &ProfileWatcher {
+        &self.profile_watcher
     }
 }
 

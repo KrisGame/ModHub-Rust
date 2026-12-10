@@ -563,6 +563,15 @@ impl<'a> ProfileService<'a> {
         &self,
         input: DeleteProfileInput,
     ) -> Result<DeleteProfileResult, AppError> {
+        self.delete_profile_with_recovery_confirmation(input, false)
+            .await
+    }
+
+    pub(crate) async fn delete_profile_with_recovery_confirmation(
+        &self,
+        input: DeleteProfileInput,
+        confirm_recovery_loss: bool,
+    ) -> Result<DeleteProfileResult, AppError> {
         const OP: &str = "delete_profile";
         if !input.confirm {
             return Err(AppError::invalid_request(OP));
@@ -592,7 +601,10 @@ impl<'a> ProfileService<'a> {
             if !current.state.allows_delete() {
                 return Err(AppError::new(ErrorCode::ProfileLocked, OP));
             }
-            ensure_no_active_install_tx(&mut tx, id, false, OP).await?;
+            if current.state == ProfileState::NeedsRepair && !confirm_recovery_loss {
+                return Err(AppError::new(ErrorCode::ProfileNeedsRepair, OP));
+            }
+            ensure_no_active_install_tx(&mut tx, id, !confirm_recovery_loss, OP).await?;
             if current.revision != expected_revision {
                 return Err(AppError::new(ErrorCode::ProfileRevisionMismatch, OP));
             }

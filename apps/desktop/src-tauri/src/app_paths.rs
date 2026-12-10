@@ -18,6 +18,7 @@ use tokio_util::sync::CancellationToken;
 use crate::error::{AppError, ErrorCode};
 
 pub(crate) mod install;
+pub(crate) mod worlds;
 
 const PROFILE_GAME_SUBDIRS: [&str; 6] = [
     "mods",

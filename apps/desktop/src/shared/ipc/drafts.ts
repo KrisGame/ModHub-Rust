@@ -199,3 +199,44 @@ export async function getProfileSnapshot(
     return { ok: false, error: normalizeIpcError(error) };
   }
 }
+
+export type ProfileWorldStatus = "valid" | "unknown" | "unavailable";
+
+export interface ProfileWorlds {
+  worlds: { name: string; status: ProfileWorldStatus }[];
+  truncated: boolean;
+  unavailable: boolean;
+}
+
+function isProfileWorlds(value: unknown): value is ProfileWorlds {
+  return (
+    isRecord(value) &&
+    typeof value.truncated === "boolean" &&
+    typeof value.unavailable === "boolean" &&
+    Array.isArray(value.worlds) &&
+    value.worlds.every(
+      (world: unknown) =>
+        isRecord(world) &&
+        typeof world.name === "string" &&
+        (world.status === "valid" ||
+          world.status === "unknown" ||
+          world.status === "unavailable"),
+    )
+  );
+}
+
+export async function listProfileWorlds(
+  profileId: string,
+): Promise<IpcResult<ProfileWorlds>> {
+  try {
+    const data = await invoke<unknown>("list_profile_worlds", {
+      profile_id: profileId,
+    });
+    if (!isProfileWorlds(data)) {
+      return { ok: false, error: createAppError("INVALID_PROFILE_RESPONSE") };
+    }
+    return { ok: true, data };
+  } catch (error) {
+    return { ok: false, error: normalizeIpcError(error) };
+  }
+}

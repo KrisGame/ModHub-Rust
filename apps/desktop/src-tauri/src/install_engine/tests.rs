@@ -298,6 +298,427 @@ fn make_shader_pack_zip() -> Vec<u8> {
     make_zip(&[("shaders/gbuffers_basic.vsh", b"void main(){}")])
 }
 
+fn activity_fixture() -> (Vec<u8>, Arc<dyn ContentProvider>) {
+    let bytes = make_fabric_jar("toggle", "Toggle", "1.0.0");
+    let provider = StubProvider::modrinth(vec![mr_version_details(
+        "p-toggle",
+        "v-toggle",
+        "1.0.0",
+        vec![mr_file(
+            "v-toggle",
+            "toggle.jar",
+            &bytes,
+            "https://cdn.modrinth.com/test/toggle.jar".into(),
+        )],
+        Vec::new(),
+    )]);
+    (bytes, Arc::new(provider))
+}
+
+async fn seed_activity_fixture(storage: &Storage, name: &str) -> Profile {
+    let profile = storage
+        .profiles()
+        .create(create_fabric_profile(name))
+        .await
+        .unwrap();
+    let dirs = storage.paths().verify_profile_dir(profile.id).unwrap();
+    let (bytes, _) = activity_fixture();
+    std::fs::write(dirs.game.join("mods/toggle.jar"), &bytes).unwrap();
+    let lockfile = ProfileLockfile {
+        schema_version: LOCKFILE_SCHEMA_VERSION,
+        profile_id: profile.id,
+        profile_revision: profile.revision,
+        game_version: profile.game_version.clone(),
+        loader: profile.loader,
+        loader_version: profile.loader_version.clone(),
+        generated_at: now_utc_iso(),
+        entries: vec![LockfileEntry {
+            entry_id: "managed:toggle".into(),
+            content_kind: ContentKind::Mod,
+            relative_path: "mods/toggle.jar".into(),
+            filename: "toggle.jar".into(),
+            enabled: true,
+            origin: InstalledOrigin::Managed,
+            pin: PinMode::None,
+            explicit: true,
+            project: Some(mr_project("p-toggle")),
+            version: Some(mr_version("v-toggle")),
+            file: Some(mr_file_id("v-toggle", "toggle.jar")),
+            version_number: Some("1.0.0".into()),
+            size_bytes: Some(bytes.len() as u64),
+            hashes: LockfileHashes {
+                sha256: Some(hex::encode(Sha256::digest(&bytes))),
+                sha1: None,
+                sha512: None,
+            },
+            provenance: LockfileProvenance::default(),
+            installed_at: None,
+        }],
+    };
+    std::fs::write(
+        dirs.root.join("lockfile.json"),
+        serde_json::to_vec(&lockfile).unwrap(),
+    )
+    .unwrap();
+    profile
+}
+
+#[test]
+fn managed_activity_is_reversible_and_rejects_stale_confirmations() {
+    let root = tempfile::tempdir().unwrap();
+    run_async(async {
+        let (storage, jobs, downloads, engine) = setup_stack(
+            root.path(),
+            64 * 1024 * 1024,
+            Arc::new(AppPathsDiskSpaceChecker),
+            None,
+        )
+        .await;
+        let profile = seed_activity_fixture(&storage, "Toggle activity").await;
+        let (bytes, provider) = activity_fixture();
+        let providers = [provider];
+        let game = storage.paths().verify_profile_dir(profile.id).unwrap().game;
+        for enabled in [false, true] {
+            let input = || ActivityRequest {
+                profile_id: profile.id.as_uuid(),
+                entry_key: "managed:toggle".into(),
+                enabled,
+            };
+            let preview = engine
+                .preview_content_activity(input(), &providers, &[])
+                .await
+                .unwrap();
+            assert_eq!(preview.blocked_reason, None);
+            let stale = engine
+                .set_content_activity(
+                    SetActivityRequest {
+                        activity: input(),
+                        expected_revision: preview.profile_revision,
+                        snapshot_fingerprint: "stale".into(),
+                    },
+                    &providers,
+                    &[],
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(error_code_of(&stale), ErrorCode::PlanStale);
+            engine
+                .set_content_activity(
+                    SetActivityRequest {
+                        activity: input(),
+                        expected_revision: preview.profile_revision,
+                        snapshot_fingerprint: preview.snapshot_fingerprint,
+                    },
+                    &providers,
+                    &[],
+                )
+                .await
+                .unwrap();
+            let (current, absent) = if enabled {
+                ("mods/toggle.jar", "mods/toggle.jar.disabled")
+            } else {
+                ("mods/toggle.jar.disabled", "mods/toggle.jar")
+            };
+            assert_eq!(std::fs::read(game.join(current)).unwrap(), bytes);
+            assert!(!game.join(absent).exists());
+            let snapshot = storage
+                .profile_snapshots()
+                .scan_profile(profile.id.as_uuid(), CancellationToken::new())
+                .await
+                .unwrap();
+            assert_eq!(snapshot.snapshot.entries[0].key, "managed:toggle");
+            assert_eq!(snapshot.snapshot.entries[0].enabled, enabled);
+        }
+        engine.shutdown().await;
+        downloads.begin_shutdown();
+        jobs.shutdown().await;
+    });
+}
+
+#[test]
+fn activity_preview_blocks_required_direct_and_transitive_dependents() {
+    let root = tempfile::tempdir().unwrap();
+    run_async(async {
+        let (storage, jobs, downloads, engine) = setup_stack(
+            root.path(),
+            64 * 1024 * 1024,
+            Arc::new(AppPathsDiskSpaceChecker),
+            None,
+        )
+        .await;
+        let profile = seed_activity_fixture(&storage, "Dependents").await;
+        let dirs = storage.paths().verify_profile_dir(profile.id).unwrap();
+        let lockfile_path = dirs.root.join("lockfile.json");
+        let mut lockfile: ProfileLockfile =
+            serde_json::from_slice(&std::fs::read(&lockfile_path).unwrap()).unwrap();
+        let (target, _) = activity_fixture();
+        let mut versions = vec![mr_version_details(
+            "p-toggle",
+            "v-toggle",
+            "1.0.0",
+            vec![mr_file(
+                "v-toggle",
+                "toggle.jar",
+                &target,
+                "https://cdn.modrinth.com/test/toggle.jar".into(),
+            )],
+            vec![],
+        )];
+        for (project, version, required) in [
+            ("p-middle", "v-middle", "p-toggle"),
+            ("p-root", "v-root", "p-middle"),
+        ] {
+            let bytes = make_fabric_jar(project, project, "1.0.0");
+            let filename = format!("{project}.jar");
+            let relative = format!("mods/{filename}");
+            std::fs::write(dirs.game.join(&relative), &bytes).unwrap();
+            let mut entry = lockfile.entries[0].clone();
+            entry.entry_id = format!("managed:{project}");
+            entry.filename = filename.clone();
+            entry.relative_path = relative;
+            entry.project = Some(mr_project(project));
+            entry.version = Some(mr_version(version));
+            entry.file = Some(mr_file_id(version, &filename));
+            entry.hashes.sha256 = Some(hex::encode(Sha256::digest(&bytes)));
+            entry.size_bytes = Some(bytes.len() as u64);
+            lockfile.entries.push(entry);
+            versions.push(mr_version_details(
+                project,
+                version,
+                "1.0.0",
+                vec![mr_file(
+                    version,
+                    &filename,
+                    &bytes,
+                    format!("https://cdn.modrinth.com/test/{filename}"),
+                )],
+                vec![Dependency {
+                    origin: mr_version(version),
+                    origin_file: None,
+                    kind: DependencyKind::Required,
+                    target_project: Some(mr_project(required)),
+                    target_version: None,
+                    filename: None,
+                    constraint: None,
+                    provenance: Provenance::default(),
+                }],
+            ));
+        }
+        std::fs::write(lockfile_path, serde_json::to_vec(&lockfile).unwrap()).unwrap();
+        let provider: Arc<dyn ContentProvider> = Arc::new(StubProvider::modrinth(versions));
+        let preview = engine
+            .preview_content_activity(
+                ActivityRequest {
+                    profile_id: profile.id.as_uuid(),
+                    entry_key: "managed:toggle".into(),
+                    enabled: false,
+                },
+                &[provider],
+                &[],
+            )
+            .await
+            .unwrap();
+        assert_eq!(preview.blocked_reason, Some("required_dependents"));
+        assert_eq!(
+            preview.affected_entries,
+            ["managed:p-middle", "managed:p-root"]
+        );
+        engine.shutdown().await;
+        downloads.begin_shutdown();
+        jobs.shutdown().await;
+    });
+}
+
+#[test]
+fn local_import_records_manual_files_and_keeps_collisions_intact() {
+    let root = tempfile::tempdir().unwrap();
+    run_async(async {
+        let (storage, jobs, downloads, engine) = setup_stack(
+            root.path(),
+            64 * 1024 * 1024,
+            Arc::new(AppPathsDiskSpaceChecker),
+            None,
+        )
+        .await;
+        let mut profile = storage
+            .profiles()
+            .create(create_fabric_profile("Local content"))
+            .await
+            .unwrap();
+        let game = storage.paths().verify_profile_dir(profile.id).unwrap().game;
+        std::fs::create_dir(game.join("saves/Build")).unwrap();
+        std::fs::write(game.join("saves/Build/level.dat"), b"fixture").unwrap();
+        std::fs::create_dir(game.join("saves/Unidentified")).unwrap();
+        let worlds = storage.paths().list_profile_worlds(profile.id).unwrap();
+        assert_eq!(
+            worlds.worlds[0].status,
+            crate::app_paths::worlds::WorldStatus::Valid
+        );
+        assert_eq!(
+            worlds.worlds[1].status,
+            crate::app_paths::worlds::WorldStatus::Unknown
+        );
+        let profile_id = profile.id.as_uuid();
+        for (filename, bytes, world, target) in [
+            (
+                "demo.jar",
+                make_fabric_jar("demo", "Demo", "1.0"),
+                None,
+                "mods/demo.jar",
+            ),
+            (
+                "resources.zip",
+                make_resource_pack_zip(),
+                None,
+                "resourcepacks/resources.zip",
+            ),
+            (
+                "shaders.zip",
+                make_shader_pack_zip(),
+                None,
+                "shaderpacks/shaders.zip",
+            ),
+            (
+                "data.zip",
+                make_data_pack_zip(),
+                Some("Build"),
+                "saves/Build/datapacks/data.zip",
+            ),
+        ] {
+            let request = |revision| ImportLocalRequest {
+                profile_id,
+                expected_revision: revision,
+                filename: filename.to_owned(),
+                datapack_world: world.map(str::to_owned),
+            };
+            let result = engine
+                .import_local_content(request(profile.revision), bytes.clone())
+                .await
+                .unwrap();
+            assert_eq!(result.transaction.state, InstallTransactionState::Completed);
+            assert_eq!(result.relative_path, target);
+            profile = storage.profiles().get(profile.id.as_uuid()).await.unwrap();
+            assert_eq!(profile.revision, result.transaction.target_revision);
+            assert_eq!(
+                error_code_of(
+                    &engine
+                        .import_local_content(request(profile.revision), bytes.clone())
+                        .await
+                        .err()
+                        .unwrap()
+                ),
+                ErrorCode::InstallConflict
+            );
+            assert_eq!(std::fs::read(game.join(target)).unwrap(), bytes);
+        }
+        let resolved = storage
+            .profile_snapshots()
+            .scan_profile(profile.id.as_uuid(), CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(resolved.snapshot.counts.manual, 4);
+        assert!(
+            resolved
+                .snapshot
+                .entries
+                .iter()
+                .all(|entry| entry.project.is_none())
+        );
+        for (bytes, expected) in [
+            (b"PK invalid".to_vec(), ErrorCode::UnsafeArchive),
+            (
+                make_zip(&[("unknown.txt", b"unknown")]),
+                ErrorCode::InvalidRequest,
+            ),
+        ] {
+            let error = engine
+                .import_local_content(
+                    ImportLocalRequest {
+                        profile_id: profile.id.as_uuid(),
+                        expected_revision: profile.revision,
+                        filename: "invalid.zip".into(),
+                        datapack_world: None,
+                    },
+                    bytes,
+                )
+                .await
+                .err()
+                .unwrap();
+            assert_eq!(error_code_of(&error), expected);
+        }
+        engine.shutdown().await;
+        downloads.begin_shutdown();
+        jobs.shutdown().await;
+    });
+}
+
+#[test]
+fn local_import_rollback_preserves_an_identical_file_created_during_apply() {
+    struct ConcurrentFile {
+        path: std::path::PathBuf,
+        bytes: Vec<u8>,
+    }
+    impl FaultInjector for ConcurrentFile {
+        fn check(&self, point: FaultPoint) -> Result<(), AppError> {
+            if point == FaultPoint::DuringApply(0) {
+                let mut file = std::fs::OpenOptions::new()
+                    .create_new(true)
+                    .write(true)
+                    .open(&self.path)
+                    .unwrap();
+                file.write_all(&self.bytes).unwrap();
+            }
+            Ok(())
+        }
+    }
+    let root = tempfile::tempdir().unwrap();
+    run_async(async {
+        let paths = AppPaths::from_root(root.path()).unwrap();
+        let storage = Storage::open(&paths).await.unwrap();
+        let profile = storage
+            .profiles()
+            .create(create_fabric_profile("Concurrent file"))
+            .await
+            .unwrap();
+        let target = paths
+            .verify_profile_dir(profile.id)
+            .unwrap()
+            .game
+            .join("mods/contested.jar");
+        storage.close().await;
+        let bytes = make_fabric_jar("contested", "Contested", "1.0.0");
+        let injector = Arc::new(ConcurrentFile {
+            path: target.clone(),
+            bytes: bytes.clone(),
+        });
+        let (storage, jobs, downloads, engine) = setup_stack(
+            root.path(),
+            64 * 1024 * 1024,
+            Arc::new(AppPathsDiskSpaceChecker),
+            Some(injector),
+        )
+        .await;
+        let result = engine
+            .import_local_content(
+                ImportLocalRequest {
+                    profile_id: profile.id.as_uuid(),
+                    expected_revision: profile.revision,
+                    filename: "contested.jar".into(),
+                    datapack_world: None,
+                },
+                bytes.clone(),
+            )
+            .await;
+        assert!(result.is_err());
+        assert_eq!(std::fs::read(target).unwrap(), bytes);
+        let current = storage.profiles().get(profile.id.as_uuid()).await.unwrap();
+        assert_eq!(current.state, ProfileState::NeedsRepair);
+        engine.shutdown().await;
+        downloads.begin_shutdown();
+        jobs.shutdown().await;
+    });
+}
+
 fn make_data_pack_zip() -> Vec<u8> {
     make_zip(&[
         (
@@ -2766,6 +3187,14 @@ fn places_all_content_types_correctly_and_distinguishes_integrity_levels() {
             .create(create_fabric_profile("Content Buckets"))
             .await
             .unwrap();
+        let world = storage
+            .paths()
+            .verify_profile_dir(profile.id)
+            .unwrap()
+            .game
+            .join("saves/Survival");
+        std::fs::create_dir(&world).unwrap();
+        std::fs::write(world.join("level.dat"), b"fixture").unwrap();
         let mut events = engine.subscribe();
 
         let (plan, kinds) = plan_profile(

@@ -17,6 +17,7 @@ mod tests;
 
 const API: &str = "https://api.curseforge.com/v1";
 const GAME: &str = "432";
+pub const FINGERPRINT_ALGORITHM: &str = "curseforge_murmur2";
 const SEARCH_WINDOW: u32 = 10_000;
 const MAX_PAGE: NonZeroU32 = NonZeroU32::new(50).unwrap();
 const PAGE: Pagination = Pagination::Offset {
@@ -63,6 +64,7 @@ impl CurseForgeProvider {
                     Operation::Files,
                     Operation::Categories,
                     Operation::Dependencies,
+                    Operation::ResolveHash,
                     Operation::DownloadMetadata,
                 ],
                 content_kinds: vec![
@@ -456,8 +458,57 @@ impl ContentProvider for CurseForgeProvider {
         })
     }
 
-    fn resolve_hash(&self, _: FileHash, _: CancellationToken) -> ProviderFuture<'_, Vec<File>> {
-        Box::pin(async { Err(SourceError::Unsupported(Operation::ResolveHash)) })
+    fn resolve_hash(
+        &self,
+        hash: FileHash,
+        cancel: CancellationToken,
+    ) -> ProviderFuture<'_, Vec<File>> {
+        Box::pin(async move {
+            if hash.algorithm != HashAlgorithm::Other(FINGERPRINT_ALGORITHM.to_owned()) {
+                return Err(SourceError::Unsupported(Operation::ResolveHash));
+            }
+            let fingerprint: u32 = hash
+                .digest
+                .as_str()
+                .parse()
+                .map_err(|_| SourceError::InvalidRequest)?;
+            let response: dto::Response<dto::FingerprintMatches> = self
+                .http
+                .post_lookup(
+                    &["fingerprints", GAME],
+                    serde_json::json!({"fingerprints": [fingerprint]}).to_string(),
+                    &cancel,
+                )
+                .await?;
+            let data = response.data;
+            if data.exact_matches.len() > 4 || data.partial_matches.len() > 4 {
+                return Err(SourceError::InvalidResponse);
+            }
+            let candidates = if data.exact_matches.is_empty() {
+                data.partial_matches
+            } else {
+                if !data.exact_fingerprints.contains(&fingerprint)
+                    || data
+                        .exact_matches
+                        .iter()
+                        .any(|candidate| candidate.file.fingerprint() != Some(fingerprint))
+                {
+                    return Err(SourceError::InvalidResponse);
+                }
+                data.exact_matches
+            };
+            let mut files = Vec::new();
+            for candidate in candidates {
+                let id = candidate.file.mod_id;
+                let project = self.project_dto(id, &cancel).await?;
+                let mut file = candidate.file.normalize(&project)?;
+                file.provenance
+                    .source_metadata
+                    .insert("project_id".into(), serde_json::json!(id));
+                files.push(file);
+            }
+            Ok(files)
+        })
     }
 
     fn dependents(

@@ -52,6 +52,47 @@ fn run(test: impl Future<Output = ()>) {
 }
 
 #[test]
+fn fingerprint_lookup_uses_the_minecraft_endpoint_and_checks_exact_results() {
+    run(async {
+        let fingerprint = |value| FileHash {
+            algorithm: HashAlgorithm::Other(FINGERPRINT_ALGORITHM.to_owned()),
+            digest: dto::key(format!("{value}")).unwrap(),
+        };
+        let mut file: Value = serde_json::from_str(FILE).unwrap();
+        if file.get("data").is_some() {
+            file = file["data"].take();
+        }
+        file["fileFingerprint"] = json!(1234);
+        let matched = json!({ "exactMatches": [{"file": file}], "exactFingerprints": [1234] });
+        let (adapter, requests) = provider(
+            vec![
+                get(&matched.to_string()),
+                get(PROJECT),
+                get(&json!({"exactMatches": [], "unmatchedFingerprints": [999]}).to_string()),
+            ],
+            Duration::from_secs(2),
+        );
+        let files = adapter
+            .resolve_hash(fingerprint(1234), CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(
+            files[0].provenance.source_metadata["project_id"],
+            json!(100)
+        );
+        assert!(
+            adapter
+                .resolve_hash(fingerprint(999), CancellationToken::new())
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(requests.lock().unwrap()[0].starts_with("POST /v1/fingerprints/432 "));
+    });
+}
+
+#[test]
 fn search_filters_sorts_and_paginates() {
     run(async {
         let (adapter, traffic) = provider(

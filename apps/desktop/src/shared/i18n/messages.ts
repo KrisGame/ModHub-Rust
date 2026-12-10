@@ -4,6 +4,31 @@ export const en = {
   catalogQuery: "Search projects",
   catalogSources: "Sources",
   catalogLocal: "Local content",
+  "local_content.world.valid": "Minecraft world",
+  "local_content.world.unknown": "Unidentified content",
+  "local_content.world.unavailable": "World folder unavailable",
+  "local_content.identification.exact_file": "Exact file match",
+  "local_content.identification.probable_project": "Probable project match",
+  "local_content.identification.unknown": "Unknown origin",
+  "local_content.identification.unavailable": "Lookup unavailable",
+  "local_content.activity.stale_snapshot":
+    "Content changed. Refresh the profile before continuing.",
+  "local_content.activity.profile_locked":
+    "The profile is busy or needs repair.",
+  "local_content.activity.protected_file":
+    "This file is protected from activity changes.",
+  "local_content.activity.already_in_state":
+    "The file already has the requested state.",
+  "local_content.activity.incomplete_dependency_evidence":
+    "Some dependencies could not be verified.",
+  "local_content.activity.required_changes":
+    "Enabling this file requires other changes.",
+  "local_content.activity.required_dependents":
+    "Other installed files require this mod.",
+  "local_content.watch.unavailable":
+    "Content monitoring is unavailable. Refresh to check the profile.",
+  "local_content.delete.recovery_loss":
+    "Deleting this profile also deletes its installation journal and recovery backups.",
   catalogChooseSource: "Select at least one source.",
   catalogUnavailable: "Source unavailable",
   catalogReady: "Results available",
@@ -344,6 +369,32 @@ export const ru = {
   catalogQuery: "Поиск проектов",
   catalogSources: "Источники",
   catalogLocal: "Локальный контент",
+  "local_content.world.valid": "Мир Minecraft",
+  "local_content.world.unknown": "Неизвестное содержимое",
+  "local_content.world.unavailable": "Каталог мира недоступен",
+  "local_content.identification.exact_file": "Точное совпадение файла",
+  "local_content.identification.probable_project":
+    "Вероятное совпадение проекта",
+  "local_content.identification.unknown": "Происхождение неизвестно",
+  "local_content.identification.unavailable": "Поиск недоступен",
+  "local_content.activity.stale_snapshot":
+    "Содержимое изменилось. Обновите профиль перед продолжением.",
+  "local_content.activity.profile_locked":
+    "Профиль занят или требует восстановления.",
+  "local_content.activity.protected_file":
+    "Активность этого файла защищена от изменений.",
+  "local_content.activity.already_in_state":
+    "Файл уже находится в запрошенном состоянии.",
+  "local_content.activity.incomplete_dependency_evidence":
+    "Часть зависимостей не удалось проверить.",
+  "local_content.activity.required_changes":
+    "Включение файла требует других изменений.",
+  "local_content.activity.required_dependents":
+    "Другие установленные файлы требуют этот мод.",
+  "local_content.watch.unavailable":
+    "Наблюдение недоступно. Обновите профиль для сверки.",
+  "local_content.delete.recovery_loss":
+    "При удалении профиля будут удалены журнал установки и резервные копии для восстановления.",
   catalogChooseSource: "Выберите хотя бы один источник.",
   catalogUnavailable: "Источник недоступен",
   catalogReady: "Результаты получены",

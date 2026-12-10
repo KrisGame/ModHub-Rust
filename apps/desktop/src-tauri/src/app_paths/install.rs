@@ -17,11 +17,13 @@ use modhub::{
 };
 use sha1::Sha1;
 use sha2::{Digest, Sha256, Sha512};
+use tokio_util::sync::CancellationToken;
 use zip::{ZipReadOptions, read::Config, unstable::read::ZipIterable};
 
 use super::{
-    AppPaths, clear_windows_readonly, ensure_real_dir, is_disk_full_error, open_file_no_follow,
-    redirects, remove_dir_no_follow, validate_single_segment, verify_real_dir,
+    AppPaths, CapDir, CapOpenOptions, DirExt, FollowSymlinks, OpenOptionsFollowExt,
+    clear_windows_readonly, ensure_real_dir, is_disk_full_error, open_file_no_follow, redirects,
+    remove_dir_no_follow, validate_single_segment, verify_real_dir,
 };
 
 #[allow(dead_code)]
@@ -60,6 +62,300 @@ pub(crate) enum InspectedFileState {
 }
 
 impl AppPaths {
+    pub(crate) fn open_profile_content_file(
+        &self,
+        profile_id: ProfileId,
+        relative_path: &str,
+    ) -> Result<File, AppError> {
+        const OP: &str = "open_profile_content_file";
+        let segments = split_validated_rel_path(relative_path)?;
+        let (filename, parents) = segments
+            .split_last()
+            .ok_or_else(|| AppError::new(ErrorCode::PathInvalid, OP))?;
+        let mut dir = self.open_verified_profile_game_dir(profile_id)?;
+        for segment in parents {
+            dir = dir
+                .open_dir_nofollow(segment)
+                .map_err(map_install_fs_error(OP))?;
+        }
+        let info = dir
+            .symlink_metadata(filename)
+            .map_err(map_install_fs_error(OP))?;
+        if !info.is_file() {
+            return Err(AppError::new(ErrorCode::PathInvalid, OP));
+        }
+        let mut options = cap_std::fs::OpenOptions::new();
+        options.read(true).follow(FollowSymlinks::No);
+        let file = dir
+            .open_with(filename, &options)
+            .map_err(map_install_fs_error(OP))?
+            .into_std();
+        let info = file.metadata().map_err(map_install_fs_error(OP))?;
+        if !info.is_file() || redirects(&info) {
+            return Err(AppError::new(ErrorCode::PathInvalid, OP));
+        }
+        Ok(file)
+    }
+
+    fn open_install_stage(
+        &self,
+        profile_id: ProfileId,
+        tx_id: InstallTransactionId,
+        op: &'static str,
+    ) -> Result<CapDir, AppError> {
+        let mut dir = self.open_verified_profile_root_dir(profile_id, op)?;
+        for segment in ["meta", "install", &tx_id.as_hyphenated(), "staged"] {
+            dir = dir
+                .open_dir_nofollow(segment)
+                .map_err(map_install_fs_error(op))?;
+        }
+        Ok(dir)
+    }
+
+    fn open_content_parent<'a>(
+        &self,
+        profile_id: ProfileId,
+        relative_path: &'a str,
+        create_missing: bool,
+        op: &'static str,
+    ) -> Result<(CapDir, &'a str), AppError> {
+        let segments = split_validated_rel_path(relative_path)?;
+        let (filename, parents) = segments
+            .split_last()
+            .ok_or_else(|| AppError::new(ErrorCode::PathInvalid, op))?;
+        let datapack = parents.first() == Some(&"saves");
+        if datapack && create_missing {
+            let world = parents
+                .get(1)
+                .ok_or_else(|| AppError::new(ErrorCode::PathInvalid, op))?;
+            self.verify_datapack_world(profile_id, world)?;
+        }
+        let mut dir = self.open_verified_profile_game_dir(profile_id)?;
+        for (index, segment) in parents.iter().enumerate() {
+            let next = match dir.open_dir_nofollow(segment) {
+                Err(error)
+                    if error.kind() == io::ErrorKind::NotFound
+                        && create_missing
+                        && (!datapack || index >= 2) =>
+                {
+                    match dir.create_dir(segment) {
+                        Ok(()) => {}
+                        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                        Err(error) => return Err(map_install_fs_error(op)(error)),
+                    }
+                    dir.open_dir_nofollow(segment)
+                }
+                result => result,
+            };
+            dir = next.map_err(map_install_fs_error(op))?;
+        }
+        Ok((dir, filename))
+    }
+
+    pub(crate) fn apply_local_staged_file(
+        &self,
+        profile_id: ProfileId,
+        tx_id: InstallTransactionId,
+        target_rel_path: &str,
+        source_rel_path: Option<&str>,
+        expected_sha256: &str,
+    ) -> Result<(), AppError> {
+        const OP: &str = "apply_local_staged_file";
+        let stage = self.open_install_stage(profile_id, tx_id, OP)?;
+        let mut staged = open_regular_cap_file(&stage, "0.stage", OP)?;
+        if sha256_reader(&mut staged, OP)? != expected_sha256 {
+            return Err(AppError::new(ErrorCode::HashMismatch, OP));
+        }
+        let (target, target_name) =
+            self.open_content_parent(profile_id, target_rel_path, true, OP)?;
+        if let Some(source) = source_rel_path {
+            let (source_dir, source_name) =
+                self.open_content_parent(profile_id, source, false, OP)?;
+            let old = open_regular_cap_file(&source_dir, source_name, OP)?;
+            // Move first into a private, journal-owned directory to preserve any
+            // unexpected replacement that happened after the previous backup check.
+            stage
+                .symlink_metadata("local-source")
+                .err()
+                .filter(|error| error.kind() == io::ErrorKind::NotFound)
+                .ok_or_else(|| AppError::new(ErrorCode::InstallConflict, OP))?;
+            source_dir
+                .rename(source_name, &stage, "local-source")
+                .map_err(map_install_fs_error(OP))?;
+            let moved = open_regular_cap_file(&stage, "local-source", OP);
+            let verified = moved.and_then(|mut moved| {
+                Ok(same_file(&old, &moved, OP)?
+                    && sha256_reader(&mut moved, OP)? == expected_sha256)
+            });
+            if !matches!(verified, Ok(true)) {
+                // Retain the quarantine if the original name has been occupied.
+                if stage
+                    .hard_link("local-source", &source_dir, source_name)
+                    .is_ok()
+                {
+                    let _ = stage.remove_file("local-source");
+                }
+                return Err(AppError::new(ErrorCode::InstallConflict, OP));
+            }
+        }
+        stage
+            .hard_link("0.stage", &target, target_name)
+            .map_err(|error| {
+                if error.kind() == io::ErrorKind::AlreadyExists {
+                    AppError::new(ErrorCode::InstallConflict, OP)
+                } else {
+                    map_install_fs_error(OP)(error)
+                }
+            })?;
+        // Keep the staging link until finalization as a durable identity witness.
+        let published = open_regular_cap_file(&target, target_name, OP)?;
+        if !same_file(&published, &staged, OP)? {
+            return Err(AppError::new(ErrorCode::InstallConflict, OP));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn owns_local_target(
+        &self,
+        profile_id: ProfileId,
+        tx_id: InstallTransactionId,
+        target_rel_path: &str,
+    ) -> Result<bool, AppError> {
+        const OP: &str = "owns_local_target";
+        let stage = self.open_install_stage(profile_id, tx_id, OP)?;
+        let staged = open_regular_cap_file(&stage, "0.stage", OP)?;
+        let (target, name) = self.open_content_parent(profile_id, target_rel_path, false, OP)?;
+        let published = open_regular_cap_file(&target, name, OP)?;
+        same_file(&staged, &published, OP)
+    }
+
+    pub(crate) fn verify_local_quarantine(
+        &self,
+        profile_id: ProfileId,
+        tx_id: InstallTransactionId,
+        expected: &str,
+    ) -> Result<bool, AppError> {
+        const OP: &str = "verify_local_quarantine";
+        let stage = self.open_install_stage(profile_id, tx_id, OP)?;
+        match stage.symlink_metadata("local-source") {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
+            Err(error) => Err(map_install_fs_error(OP)(error)),
+            Ok(_) => {
+                let mut file = open_regular_cap_file(&stage, "local-source", OP)?;
+                Ok(sha256_reader(&mut file, OP)? == expected)
+            }
+        }
+    }
+
+    pub(crate) fn remove_owned_local_target(
+        &self,
+        profile_id: ProfileId,
+        tx_id: InstallTransactionId,
+        target: &str,
+        expected_sha: &str,
+    ) -> Result<(), AppError> {
+        const OP: &str = "remove_owned_local_target";
+        if self.inspect_profile_game_file(profile_id, target)? == InspectedFileState::Missing {
+            return Ok(());
+        }
+        let stage = self.open_install_stage(profile_id, tx_id, OP)?;
+        let witness = open_regular_cap_file(&stage, "0.stage", OP)?;
+        let (target_dir, name) = self.open_content_parent(profile_id, target, false, OP)?;
+        let published = open_regular_cap_file(&target_dir, name, OP)?;
+        if !same_file(&published, &witness, OP)? {
+            return Err(AppError::new(ErrorCode::InstallConflict, OP));
+        }
+        stage
+            .symlink_metadata("rollback-target")
+            .err()
+            .filter(|error| error.kind() == io::ErrorKind::NotFound)
+            .ok_or_else(|| AppError::new(ErrorCode::InstallConflict, OP))?;
+        target_dir
+            .rename(name, &stage, "rollback-target")
+            .map_err(map_install_fs_error(OP))?;
+        let verified =
+            open_regular_cap_file(&stage, "rollback-target", OP).and_then(|mut moved| {
+                Ok(same_file(&moved, &witness, OP)?
+                    && sha256_reader(&mut moved, OP)? == expected_sha)
+            });
+        if !matches!(verified, Ok(true)) {
+            if stage
+                .hard_link("rollback-target", &target_dir, name)
+                .is_ok()
+            {
+                let _ = stage.remove_file("rollback-target");
+            }
+            return Err(AppError::new(ErrorCode::InstallConflict, OP));
+        }
+        // The journal cleanup removes the private link after rollback completes.
+        Ok(())
+    }
+
+    pub(crate) fn restore_local_backup(
+        &self,
+        profile_id: ProfileId,
+        tx_id: InstallTransactionId,
+        backup_rel_path: &str,
+        backup_sha256: &str,
+        target_rel_path: &str,
+    ) -> Result<(), AppError> {
+        const OP: &str = "restore_local_backup";
+        let (target_dir, target_name) =
+            self.open_content_parent(profile_id, target_rel_path, false, OP)?;
+        match target_dir.symlink_metadata(target_name) {
+            Ok(meta) if meta.is_file() => {
+                let mut existing = open_regular_cap_file(&target_dir, target_name, OP)?;
+                return if sha256_reader(&mut existing, OP)? == backup_sha256 {
+                    Ok(())
+                } else {
+                    Err(AppError::new(ErrorCode::InstallConflict, OP))
+                };
+            }
+            Ok(_) => return Err(AppError::new(ErrorCode::PathInvalid, OP)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(map_install_fs_error(OP)(error)),
+        }
+        let name = backup_rel_path
+            .strip_prefix("backup/")
+            .ok_or_else(|| AppError::new(ErrorCode::PathInvalid, OP))?;
+        validate_single_segment(name).map_err(map_install_fs_error(OP))?;
+        let mut dir = self.open_verified_profile_root_dir(profile_id, OP)?;
+        for segment in ["meta", "install", &tx_id.as_hyphenated(), "backup"] {
+            dir = dir
+                .open_dir_nofollow(segment)
+                .map_err(map_install_fs_error(OP))?;
+        }
+        let backup = open_regular_cap_file(&dir, name, OP)?;
+        let stage = self.open_install_stage(profile_id, tx_id, OP)?;
+        let restore_name = format!("local-restore-{}", uuid::Uuid::new_v4());
+        let mut options = CapOpenOptions::new();
+        options
+            .write(true)
+            .create_new(true)
+            .follow(FollowSymlinks::No);
+        let mut restore = stage
+            .open_with(&restore_name, &options)
+            .map_err(map_install_fs_error(OP))?;
+        let max = 128 * 1024 * 1024;
+        if io::copy(&mut backup.take(max + 1), &mut restore).map_err(map_install_fs_error(OP))?
+            > max
+        {
+            return Err(AppError::new(ErrorCode::LocalLimitExceeded, OP));
+        }
+        restore.sync_all().map_err(map_install_fs_error(OP))?;
+        drop(restore);
+        let mut restore = open_regular_cap_file(&stage, &restore_name, OP)?;
+        if sha256_reader(&mut restore, OP)? != backup_sha256 {
+            return Err(AppError::new(ErrorCode::HashMismatch, OP));
+        }
+        stage
+            .hard_link(&restore_name, &target_dir, target_name)
+            .map_err(|error| match error.kind() {
+                io::ErrorKind::AlreadyExists => AppError::new(ErrorCode::InstallConflict, OP),
+                _ => map_install_fs_error(OP)(error),
+            })
+    }
+
     pub(crate) fn prepare_install_tx_dirs(
         &self,
         profile_id: ProfileId,
@@ -532,84 +828,89 @@ impl AppPaths {
         profile_id: ProfileId,
         tx_id: InstallTransactionId,
         op_index: usize,
-        src_file: &mut File,
+        src_file: &mut (impl Read + Seek),
         expected_size: Option<u64>,
         expected_sha256: &str,
         archive_limits: &ArchiveSafetyLimits,
+        cancel: &CancellationToken,
     ) -> Result<StagedFileMeta, AppError> {
         const OP: &str = "stage_install_artifact";
-        let tx_dirs = self.prepare_install_tx_dirs(profile_id, tx_id)?;
         let stage_name = format!("{op_index}.stage");
-        validate_single_segment(&stage_name).map_err(map_install_fs_error(OP))?;
-        let stage_abs = tx_dirs.staged_dir.join(&stage_name);
-
-        if let Ok(existing_meta) = stage_abs.symlink_metadata() {
-            if !existing_meta.is_file() || redirects(&existing_meta) {
-                return Err(AppError::new(ErrorCode::PathInvalid, OP));
-            }
-            clear_windows_readonly(&stage_abs, &existing_meta)
-                .and_then(|()| fs::remove_file(&stage_abs))
-                .map_err(map_install_fs_error(OP))?;
+        let mut dir = self
+            .open_verified_profile_root_dir(profile_id, OP)?
+            .open_dir_nofollow("meta")
+            .map_err(map_install_fs_error(OP))?;
+        for segment in ["install", &tx_id.as_hyphenated()] {
+            dir = open_or_create_cap_dir(&dir, segment).map_err(map_install_fs_error(OP))?;
         }
+        let stage = open_or_create_cap_dir(&dir, "staged").map_err(map_install_fs_error(OP))?;
+        // The backup phase expects both transaction directories to exist.
+        open_or_create_cap_dir(&dir, "backup").map_err(map_install_fs_error(OP))?;
 
         src_file
             .seek(SeekFrom::Start(0))
             .map_err(map_install_fs_error(OP))?;
 
-        let mut dst = open_create_new_no_follow(&stage_abs).map_err(map_install_fs_error(OP))?;
-        let mut h256 = Sha256::new();
-        let mut h1 = Sha1::new();
-        let mut h512 = Sha512::new();
-        let mut buf = [0u8; 64 * 1024];
-        let mut total = 0u64;
-        loop {
-            let n = src_file.read(&mut buf).map_err(map_install_fs_error(OP))?;
-            if n == 0 {
-                break;
+        let mut options = CapOpenOptions::new();
+        options
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .follow(FollowSymlinks::No);
+        let mut dst = stage
+            .open_with(&stage_name, &options)
+            .map_err(map_install_fs_error(OP))?;
+        let outcome = (|| {
+            let mut h256 = Sha256::new();
+            let mut h1 = Sha1::new();
+            let mut h512 = Sha512::new();
+            let mut buf = [0u8; 64 * 1024];
+            let mut total = 0u64;
+            loop {
+                if cancel.is_cancelled() {
+                    return Err(AppError::new(ErrorCode::ProviderCancelled, OP));
+                }
+                let n = src_file.read(&mut buf).map_err(map_install_fs_error(OP))?;
+                if n == 0 {
+                    break;
+                }
+                total = total.saturating_add(n as u64);
+                if expected_size.is_some_and(|expected| total > expected) {
+                    return Err(AppError::new(ErrorCode::HashMismatch, OP));
+                }
+                let slice = &buf[..n];
+                h256.update(slice);
+                h1.update(slice);
+                h512.update(slice);
+                dst.write_all(slice).map_err(map_install_fs_error(OP))?;
             }
-            let slice = &buf[..n];
-            h256.update(slice);
-            h1.update(slice);
-            h512.update(slice);
-            if let Err(err) = dst.write_all(slice) {
-                drop(dst);
-                let _ = fs::remove_file(&stage_abs);
-                return Err(map_install_fs_error(OP)(err));
+            dst.sync_all().map_err(map_install_fs_error(OP))?;
+
+            let sha256 = hex::encode(h256.finalize());
+            let sha1 = hex::encode(h1.finalize());
+            let sha512 = hex::encode(h512.finalize());
+
+            if !sha256.eq_ignore_ascii_case(expected_sha256)
+                || expected_size.is_some_and(|exp| exp != total)
+            {
+                return Err(AppError::new(ErrorCode::HashMismatch, OP));
             }
-            total = total.saturating_add(n as u64);
-        }
-        if let Err(err) = dst.sync_all() {
-            drop(dst);
-            let _ = fs::remove_file(&stage_abs);
-            return Err(map_install_fs_error(OP)(err));
-        }
-        drop(dst);
 
-        let sha256 = hex::encode(h256.finalize());
-        let sha1 = hex::encode(h1.finalize());
-        let sha512 = hex::encode(h512.finalize());
+            let mut check_file = dst.into_std();
+            validate_zip_archive(&mut check_file, total, archive_limits, Some(cancel))?;
 
-        if !sha256.eq_ignore_ascii_case(expected_sha256)
-            || expected_size.is_some_and(|exp| exp != total)
-        {
-            let _ = fs::remove_file(&stage_abs);
-            return Err(AppError::new(ErrorCode::HashMismatch, OP));
+            Ok(StagedFileMeta {
+                rel_path: format!("staged/{stage_name}"),
+                size_bytes: total,
+                sha256,
+                sha1,
+                sha512,
+            })
+        })();
+        if outcome.is_err() {
+            let _ = stage.remove_file(&stage_name);
         }
-
-        let mut check_file = open_file_no_follow(&stage_abs).map_err(map_install_fs_error(OP))?;
-        if let Err(err) = validate_zip_archive_if_pk(&mut check_file, total, archive_limits) {
-            drop(check_file);
-            let _ = fs::remove_file(&stage_abs);
-            return Err(err);
-        }
-
-        Ok(StagedFileMeta {
-            rel_path: format!("staged/{stage_name}"),
-            size_bytes: total,
-            sha256,
-            sha1,
-            sha512,
-        })
+        outcome
     }
 
     /// Applies a staged file into `profiles/<uuid>/game/<target_rel_path>`,
@@ -659,15 +960,6 @@ impl AppPaths {
             }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                 Err(AppError::new(ErrorCode::InstallConflict, OP))
-            }
-            Err(e) if e.kind() == io::ErrorKind::Unsupported => {
-                match target_abs.symlink_metadata() {
-                    Ok(_) => Err(AppError::new(ErrorCode::InstallConflict, OP)),
-                    Err(ne) if ne.kind() == io::ErrorKind::NotFound => {
-                        fs::rename(&staged_abs, &target_abs).map_err(map_install_fs_error(OP))
-                    }
-                    Err(ne) => Err(map_install_fs_error(OP)(ne)),
-                }
             }
             Err(e) => Err(map_install_fs_error(OP)(e)),
         }
@@ -1046,11 +1338,83 @@ impl AppPaths {
             .split_last()
             .ok_or_else(|| AppError::new(ErrorCode::PathInvalid, op))?;
         let mut cur = dirs.game;
-        for seg in parent_segments {
-            cur = ensure_real_dir(&cur, seg).map_err(map_install_fs_error(op))?;
+        let datapack = parent_segments.first() == Some(&"saves");
+        if datapack {
+            let world = parent_segments
+                .get(1)
+                .ok_or_else(|| AppError::new(ErrorCode::PathInvalid, op))?;
+            self.verify_datapack_world(profile_id, world)?;
+        }
+        for (index, seg) in parent_segments.iter().enumerate() {
+            cur = if datapack && index < 2 {
+                verify_real_dir(&cur, seg)
+            } else {
+                ensure_real_dir(&cur, seg)
+            }
+            .map_err(map_install_fs_error(op))?;
         }
         Ok(cur.join(filename))
     }
+}
+
+fn open_or_create_cap_dir(dir: &CapDir, segment: &str) -> io::Result<CapDir> {
+    match dir.open_dir_nofollow(segment) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            match dir.create_dir(segment) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error),
+            }
+            dir.open_dir_nofollow(segment)
+        }
+        result => result,
+    }
+}
+
+fn open_regular_cap_file(
+    dir: &CapDir,
+    name: &str,
+    op: &'static str,
+) -> Result<cap_std::fs::File, AppError> {
+    let mut options = CapOpenOptions::new();
+    options.read(true).follow(FollowSymlinks::No);
+    let file = dir
+        .open_with(name, &options)
+        .map_err(map_install_fs_error(op))?;
+    if !file.metadata().map_err(map_install_fs_error(op))?.is_file() {
+        return Err(AppError::new(ErrorCode::PathInvalid, op));
+    }
+    Ok(file)
+}
+
+fn same_file(
+    left: &cap_std::fs::File,
+    right: &cap_std::fs::File,
+    op: &'static str,
+) -> Result<bool, AppError> {
+    use cap_fs_ext::MetadataExt;
+    let left = left.metadata().map_err(map_install_fs_error(op))?;
+    let right = right.metadata().map_err(map_install_fs_error(op))?;
+    Ok(left.dev() == right.dev() && left.ino() == right.ino())
+}
+
+fn sha256_reader(source: &mut impl Read, op: &'static str) -> Result<String, AppError> {
+    let mut hash = Sha256::new();
+    let max = 128 * 1024 * 1024;
+    let mut buffer = [0; 32 * 1024];
+    let mut total = 0;
+    loop {
+        let count = source.read(&mut buffer).map_err(map_install_fs_error(op))?;
+        if count == 0 {
+            break;
+        }
+        total += count;
+        if total > max {
+            return Err(AppError::new(ErrorCode::LocalLimitExceeded, op));
+        }
+        hash.update(&buffer[..count]);
+    }
+    Ok(hex::encode(hash.finalize()))
 }
 
 /// Validates a staged ZIP/JAR file whenever it has a ZIP `PK` header against
@@ -1061,6 +1425,15 @@ pub(crate) fn validate_zip_archive_if_pk(
     file: &mut File,
     archive_bytes_len: u64,
     limits: &ArchiveSafetyLimits,
+) -> Result<(), AppError> {
+    validate_zip_archive(file, archive_bytes_len, limits, None)
+}
+
+fn validate_zip_archive(
+    file: &mut File,
+    archive_bytes_len: u64,
+    limits: &ArchiveSafetyLimits,
+    cancel: Option<&CancellationToken>,
 ) -> Result<(), AppError> {
     const OP: &str = "validate_zip_archive";
     file.seek(SeekFrom::Start(0))
@@ -1090,6 +1463,9 @@ pub(crate) fn validate_zip_archive_if_pk(
         .map_err(|_| AppError::new(ErrorCode::UnsafeArchive, OP))?;
 
     while let Some(entry) = entries.next() {
+        if cancel.is_some_and(CancellationToken::is_cancelled) {
+            return Err(AppError::new(ErrorCode::ProviderCancelled, OP));
+        }
         let entry = entry.map_err(|_| AppError::new(ErrorCode::UnsafeArchive, OP))?;
         let raw_name = entry
             .name()
@@ -1156,6 +1532,9 @@ pub(crate) fn validate_zip_archive_if_pk(
         let mut actual_entry = 0u64;
         let mut chunk = [0u8; 16 * 1024];
         loop {
+            if cancel.is_some_and(CancellationToken::is_cancelled) {
+                return Err(AppError::new(ErrorCode::ProviderCancelled, OP));
+            }
             let n = reader
                 .read(&mut chunk)
                 .map_err(|_| AppError::new(ErrorCode::UnsafeArchive, OP))?;

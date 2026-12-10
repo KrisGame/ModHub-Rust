@@ -67,6 +67,7 @@ struct ObservedOp {
     backup_file: ObservedBackupFile,
     staged_present: bool,
     staged_unsafe: bool,
+    local_conflict: bool,
 }
 
 struct ObservedTxState {
@@ -487,6 +488,7 @@ impl InstallEngine {
     ) -> Result<ObservedTxState, AppError> {
         let paths = self.0.storage.paths().clone();
         let tx_id = tx.id;
+        let finalized = tx.commit_stage == CommitStage::Finalized;
         let had_prev_lock = tx.lockfile_had_previous;
         let lock_bak_sha = tx.lockfile_backup_sha256.clone();
         let lock_bak_rel = tx.lockfile_backup_rel_path.clone();
@@ -602,12 +604,27 @@ impl InstallEngine {
                     },
                 };
 
+                let local_conflict = op.is_local_content()
+                    && !finalized
+                    && (matches!(target_file, Some(ObservedGameFile::Present { .. }))
+                        && op.target_rel_path.as_deref().is_some_and(|target| {
+                            !matches!(paths.owns_local_target(profile_id, tx_id, target), Ok(true))
+                        })
+                        || staged_present
+                            && op.backup_sha256.as_deref().is_some_and(|expected| {
+                                !matches!(
+                                    paths.verify_local_quarantine(profile_id, tx_id, expected),
+                                    Ok(true)
+                                )
+                            }));
+
                 observed_ops.push(ObservedOp {
                     source_file,
                     target_file,
                     backup_file,
                     staged_present,
                     staged_unsafe,
+                    local_conflict,
                 });
             }
 
@@ -642,6 +659,9 @@ impl InstallEngine {
             diagnostics.push(RecoveryDiagnosticCode::UnsafeFilesystemRedirect);
         }
         for obs in &observed.ops {
+            if obs.local_conflict {
+                diagnostics.push(RecoveryDiagnosticCode::ExternalFileModification);
+            }
             if matches!(obs.source_file, Some(ObservedGameFile::UnsafeRedirect))
                 || matches!(obs.target_file, Some(ObservedGameFile::UnsafeRedirect))
                 || matches!(obs.backup_file, ObservedBackupFile::UnsafeRedirect)
@@ -1196,7 +1216,14 @@ impl InstallEngine {
                 let paths = self.0.storage.paths().clone();
                 let target_clone = target_rel.clone();
                 let exp_sha = op.actual_sha256.clone();
+                let local = op.is_local_content();
                 if let Err(err) = tauri::async_runtime::spawn_blocking(move || {
+                    if local {
+                        let hash = exp_sha
+                            .as_deref()
+                            .ok_or_else(|| AppError::new(ErrorCode::HashMismatch, OP))?;
+                        return paths.remove_owned_local_target(pid, tx_id, &target_clone, hash);
+                    }
                     paths.remove_game_file_if_exists_for_rollback(
                         pid,
                         &target_clone,
@@ -1220,7 +1247,17 @@ impl InstallEngine {
                 )
             {
                 let paths = self.0.storage.paths().clone();
+                let local = op.is_local_content();
                 if let Err(err) = tauri::async_runtime::spawn_blocking(move || {
+                    if local {
+                        return paths.restore_local_backup(
+                            pid,
+                            tx_id,
+                            &backup_rel,
+                            &backup_sha,
+                            &source_rel,
+                        );
+                    }
                     paths.restore_backup_to_game(pid, tx_id, &backup_rel, &backup_sha, &source_rel)
                 })
                 .await
@@ -1487,7 +1524,8 @@ fn verify_target_consistency(
                 | InstallOpAction::Upgrade
                 | InstallOpAction::Downgrade
                 | InstallOpAction::Replace
-        ) && let Some(ref eid) = op.installed_entry_id
+        ) && !op.is_local_content()
+            && let Some(ref eid) = op.installed_entry_id
         {
             removed_entry_ids.insert(eid.as_str());
         }
@@ -1526,6 +1564,11 @@ fn verify_target_consistency(
                         && entry.project == op.target_project
                         && entry.version == op.target_version
                         && entry.file == op.target_file_id
+                        && (!op.is_local_content() || match op.installed_entry_id.as_deref() {
+                            Some(expected) => entry.entry_id == expected,
+                            None => entry.origin
+                                == modhub::dependencies::resolver::preview::InstalledOrigin::Manual,
+                        })
                 });
                 if !has_entry {
                     diagnostics.push(RecoveryDiagnosticCode::LockfileRevisionMismatch);

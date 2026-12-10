@@ -30,6 +30,71 @@ fn real_process_crash_child_entrypoint() {
     let profile_id = Uuid::parse_str(&std::env::var("MODHUB_CRASH_TEST_PROFILE").unwrap()).unwrap();
     let stage = std::env::var("MODHUB_CRASH_TEST_STAGE").unwrap();
 
+    if matches!(
+        stage.as_str(),
+        "local_import_after_apply" | "local_toggle_after_lockfile_write"
+    ) {
+        let import = stage == "local_import_after_apply";
+        let injector = Arc::new(ChildKillFaultInjector {
+            target: if import {
+                FaultPoint::AfterApplyBeforeOpRecord(0)
+            } else {
+                FaultPoint::AfterLockfileWriteBeforeStageRecord
+            },
+            match_any_backup: false,
+        });
+        run_async(async move {
+            let (storage, _jobs, _downloads, engine) = setup_stack(
+                &root,
+                64 * 1024 * 1024,
+                Arc::new(AppPathsDiskSpaceChecker),
+                Some(injector),
+            )
+            .await;
+            if import {
+                let revision = storage.profiles().get(profile_id).await.unwrap().revision;
+                engine
+                    .import_local_content(
+                        ImportLocalRequest {
+                            profile_id,
+                            expected_revision: revision,
+                            filename: "crash.jar".into(),
+                            datapack_world: None,
+                        },
+                        make_fabric_jar("crash", "Crash", "1.0.0"),
+                    )
+                    .await
+                    .unwrap();
+            } else {
+                let (_, provider) = activity_fixture();
+                let providers = [provider];
+                let activity = || ActivityRequest {
+                    profile_id,
+                    entry_key: "managed:toggle".into(),
+                    enabled: false,
+                };
+                let preview = engine
+                    .preview_content_activity(activity(), &providers, &[])
+                    .await
+                    .unwrap();
+                assert_eq!(preview.blocked_reason, None);
+                engine
+                    .set_content_activity(
+                        SetActivityRequest {
+                            activity: activity(),
+                            expected_revision: preview.profile_revision,
+                            snapshot_fingerprint: preview.snapshot_fingerprint,
+                        },
+                        &providers,
+                        &[],
+                    )
+                    .await
+                    .unwrap();
+            }
+        });
+        return;
+    }
+
     if stage == "recover_during_rollback_op" || stage == "recover_before_rollforward_finalize" {
         let target_point = if stage == "recover_during_rollback_op" {
             FaultPoint::DuringRecoveryRollbackOp(1)
@@ -236,6 +301,65 @@ fn spawn_and_kill_at_stage(
     // Real OS process termination (`TerminateProcess` on Windows): no destructors, no graceful shutdown.
     child.kill().unwrap();
     let _ = child.wait();
+}
+
+#[test]
+fn recovery_resolves_local_import_and_activity_crashes() {
+    for (stage, import) in [
+        ("local_import_after_apply", true),
+        ("local_toggle_after_lockfile_write", false),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let profile = tauri::async_runtime::block_on(async {
+            let paths = AppPaths::from_root(root.path()).unwrap();
+            let storage = Storage::open(&paths).await.unwrap();
+            let profile = if import {
+                storage
+                    .profiles()
+                    .create(create_fabric_profile("Import crash"))
+                    .await
+                    .unwrap()
+            } else {
+                seed_activity_fixture(&storage, "Toggle crash").await
+            };
+            storage.close().await;
+            profile
+        });
+        spawn_and_kill_at_stage(root.path(), profile.id.as_uuid(), "", stage);
+        run_async(async {
+            let (storage, jobs, downloads, engine) = setup_stack(
+                root.path(),
+                64 * 1024 * 1024,
+                Arc::new(AppPathsDiskSpaceChecker),
+                None,
+            )
+            .await;
+            engine.recover_on_startup().await.unwrap();
+            let resolved = storage
+                .profile_snapshots()
+                .scan_profile(profile.id.as_uuid(), CancellationToken::new())
+                .await
+                .unwrap();
+            let path = storage.paths().verify_profile_dir(profile.id).unwrap().game;
+            if import {
+                assert_eq!(resolved.profile.revision, profile.revision);
+                assert!(!path.join("mods/crash.jar").exists());
+                assert!(resolved.snapshot.entries.is_empty());
+            } else {
+                assert_ne!(resolved.profile.revision, profile.revision);
+                assert_eq!(resolved.snapshot.entries[0].key, "managed:toggle");
+                assert_eq!(
+                    resolved.snapshot.entries[0].relative_path,
+                    "mods/toggle.jar.disabled"
+                );
+                assert!(!path.join("mods/toggle.jar").exists());
+                assert!(path.join("mods/toggle.jar.disabled").is_file());
+            }
+            engine.shutdown().await;
+            downloads.begin_shutdown();
+            jobs.shutdown().await;
+        });
+    }
 }
 
 fn seed_user_files(paths: &AppPaths, profile_id: ProfileId) {
@@ -1342,7 +1466,7 @@ fn recovery_handles_corrupted_and_unsupported_journals_ntfs_junction_and_profile
         assert_eq!(pc_after.revision, p_recover_rev);
 
         // Unresolved `needs_repair` transaction blocks revision-bumping update/archive/clone,
-        // while still allowing explicit deletion of the broken profile.
+        // while requiring separate confirmation for deletion of recovery data.
         let pf = storage
             .profiles()
             .create(create_fabric_profile("Repair Guard F"))
@@ -1401,14 +1525,25 @@ fn recovery_handles_corrupted_and_unsupported_journals_ntfs_junction_and_profile
             ),
             ErrorCode::ProfileNeedsRepair
         );
+        let deletion = DeleteProfileInput {
+            id: pf.id.as_uuid(),
+            expected_revision: pf.revision,
+            confirm: true,
+        };
+        assert_eq!(
+            error_code_of(
+                &storage
+                    .profiles()
+                    .delete_profile(deletion.clone())
+                    .await
+                    .unwrap_err()
+            ),
+            ErrorCode::ProfileNeedsRepair
+        );
         assert!(
             storage
                 .profiles()
-                .delete_profile(DeleteProfileInput {
-                    id: pf.id.as_uuid(),
-                    expected_revision: pf.revision,
-                    confirm: true,
-                })
+                .delete_profile_with_recovery_confirmation(deletion, true)
                 .await
                 .is_ok()
         );

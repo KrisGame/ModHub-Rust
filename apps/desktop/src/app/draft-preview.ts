@@ -3,6 +3,10 @@ import type { AppError } from "../shared/ipc/app-error";
 import { sourceIdKey } from "../shared/ipc/catalog";
 import type { ProjectId, Source } from "../shared/ipc/catalog";
 import {
+  onLocalContentChanged,
+  watchProfileContent,
+} from "../shared/ipc/local-content";
+import {
   cancelInstallationPreview,
   previewInstallation,
 } from "../shared/ipc/preview";
@@ -267,6 +271,52 @@ export function useDraftPreview(
       cancelInFlight();
     };
   }, [cancelInFlight]);
+
+  useEffect(() => {
+    const profileId = draft.profileId;
+    if (!profileId) return;
+    let disposed = false;
+    let unsubscribe: (() => void) | undefined;
+    let watchId: string | undefined;
+    let generation = 0;
+    void (async () => {
+      unsubscribe = await onLocalContentChanged((event) => {
+        if (
+          disposed ||
+          event.profile_id !== profileId ||
+          event.watch_id !== watchId ||
+          event.generation <= generation
+        )
+          return;
+        generation = event.generation;
+        seqRef.current += 1;
+        cancelInFlight();
+        setDraft((current) =>
+          current.profileId !== profileId
+            ? current
+            : {
+                ...current,
+                revision: crypto.randomUUID(),
+                confirmations: [],
+              },
+        );
+      });
+      if (disposed) {
+        unsubscribe();
+        return;
+      }
+      const result = await watchProfileContent(profileId);
+      if (result.ok && result.data) {
+        watchId = result.data.watch_id;
+        if (disposed) void watchProfileContent(null, watchId);
+      }
+    })().catch(() => undefined);
+    return () => {
+      disposed = true;
+      unsubscribe?.();
+      if (watchId) void watchProfileContent(null, watchId);
+    };
+  }, [draft.profileId, cancelInFlight]);
 
   useEffect(() => {
     if (!hasPreviewInputs(draft)) {

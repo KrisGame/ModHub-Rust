@@ -51,6 +51,8 @@ struct TransitionArgs {
 #[serde(deny_unknown_fields)]
 struct DeleteArgs {
     request: DeleteProfileInput,
+    #[serde(default)]
+    confirm_recovery_loss: bool,
 }
 
 fn parse<T: serde::de::DeserializeOwned>(
@@ -159,5 +161,12 @@ pub(crate) async fn delete_profile(
 ) -> Result<DeleteProfileResult, AppError> {
     let args: DeleteArgs = parse(request, "delete_profile")?;
     let storage = state.inner().as_ref().map_err(Clone::clone)?;
-    storage.profiles().delete_profile(args.request).await
+    if args.confirm_recovery_loss {
+        storage
+            .profiles()
+            .delete_profile_with_recovery_confirmation(args.request, true)
+            .await
+    } else {
+        storage.profiles().delete_profile(args.request).await
+    }
 }
