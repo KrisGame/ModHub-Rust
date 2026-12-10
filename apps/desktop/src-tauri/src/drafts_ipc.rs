@@ -3,11 +3,11 @@ use modhub::{
     lockfile::ProfileInstalledSnapshot,
 };
 use serde::{Deserialize, Serialize};
-use tauri::State;
 use tauri::ipc::{InvokeBody, Request};
+use tauri::{AppHandle, Manager, Runtime, State};
 use uuid::Uuid;
 
-use crate::{StorageState, error::AppError, preview::PreviewService};
+use crate::{InstallEngineState, StorageState, error::AppError, preview::PreviewService};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -77,12 +77,18 @@ pub(crate) async fn delete_build_draft(
 }
 
 #[tauri::command]
-pub(crate) async fn get_profile_snapshot(
+pub(crate) async fn get_profile_snapshot<R: Runtime>(
+    app: AppHandle<R>,
     state: State<'_, StorageState>,
     preview: State<'_, PreviewService>,
     request: Request<'_>,
 ) -> Result<ProfileInstalledSnapshot, AppError> {
     let args: ProfileSnapshotArgs = parse(request, "get_profile_snapshot")?;
+    if let Some(engine_state) = app.try_state::<InstallEngineState>()
+        && let Some(engine) = engine_state.inner()
+    {
+        engine.recover_profile(args.profile_id).await?;
+    }
     let storage = state.inner().as_ref().map_err(Clone::clone)?;
     let resolved = storage
         .profile_snapshots()

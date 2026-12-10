@@ -8,6 +8,7 @@ use modhub::{
         IntegrityLevel, ValidatedDownloadRequest,
     },
     error::{AppError, ErrorCode},
+    jobs::JobId,
 };
 use sqlx::{FromRow, SqlitePool};
 use uuid::Uuid;
@@ -1092,5 +1093,118 @@ impl DownloadStore {
             .await
             .map_err(|_| AppError::new(ErrorCode::DownloadStorageFailed, "cache_pin"))?;
         Ok(())
+    }
+
+    pub(crate) async fn reconcile_unpinned_cache(
+        &self,
+        active_pinned_sha256s: &[String],
+    ) -> Result<usize, AppError> {
+        const OP: &str = "cache_pin_reconcile";
+        let storage_err = || AppError::new(ErrorCode::DownloadStorageFailed, OP);
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|_| storage_err())?;
+
+        let rows: Vec<String> =
+            sqlx::query_scalar("SELECT sha256 FROM artifact_cache WHERE pin_count > 0")
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(|_| storage_err())?;
+
+        let mut cleared = 0usize;
+        for sha in rows {
+            if active_pinned_sha256s
+                .iter()
+                .any(|active| active.eq_ignore_ascii_case(&sha))
+            {
+                continue;
+            }
+            sqlx::query("UPDATE artifact_cache SET pin_count = 0 WHERE sha256 = ?")
+                .bind(&sha)
+                .execute(&mut *tx)
+                .await
+                .map_err(|_| storage_err())?;
+            cleared += 1;
+        }
+        tx.commit().await.map_err(|_| storage_err())?;
+        Ok(cleared)
+    }
+
+    pub(crate) async fn cancel_downloads_for_aborted_install(
+        &self,
+        download_ids: &[DownloadId],
+        parent_job_id: Option<JobId>,
+    ) -> Result<Vec<DownloadId>, AppError> {
+        const OP: &str = "download_abort_install_cleanup";
+        let storage_err = || AppError::new(ErrorCode::DownloadStorageFailed, OP);
+        if download_ids.is_empty() && parent_job_id.is_none() {
+            return Ok(Vec::new());
+        }
+
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|_| storage_err())?;
+
+        let mut cancelled_ids = Vec::new();
+        for dl_id in download_ids {
+            let res = sqlx::query(
+                "UPDATE downloads SET
+                    state = 'cancelled',
+                    next_retry_at = NULL,
+                    part_rel_path = NULL,
+                    updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+                    completed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                 WHERE id = ?
+                   AND state NOT IN ('completed', 'cancelled', 'failed')",
+            )
+            .bind(dl_id.as_hyphenated())
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| storage_err())?;
+            if res.rows_affected() > 0 {
+                cancelled_ids.push(*dl_id);
+            }
+        }
+
+        if let Some(job_id) = parent_job_id {
+            let job_str = job_id.hyphenated().to_string();
+            let extra_rows: Vec<String> = sqlx::query_scalar(
+                "SELECT id FROM downloads
+                 WHERE parent_job_id = ?
+                   AND state NOT IN ('completed', 'cancelled', 'failed')",
+            )
+            .bind(&job_str)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(|_| storage_err())?;
+            sqlx::query(
+                "UPDATE downloads SET
+                    state = 'cancelled',
+                    next_retry_at = NULL,
+                    part_rel_path = NULL,
+                    updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+                    completed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                 WHERE parent_job_id = ?
+                   AND state NOT IN ('completed', 'cancelled', 'failed')",
+            )
+            .bind(&job_str)
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| storage_err())?;
+            for raw_id in extra_rows {
+                if let Ok(dl_id) = DownloadId::parse_str(&raw_id)
+                    && !cancelled_ids.contains(&dl_id)
+                {
+                    cancelled_ids.push(dl_id);
+                }
+            }
+        }
+
+        tx.commit().await.map_err(|_| storage_err())?;
+        Ok(cancelled_ids)
     }
 }

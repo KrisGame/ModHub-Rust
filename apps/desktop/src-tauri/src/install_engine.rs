@@ -3,11 +3,13 @@
 //! `ProfileSnapshotService`, and the durable SQLite install journal
 //! (§11.3, INST-02–05, DEP-07, DEP-09).
 
+mod recovery;
+
 use std::{
     collections::{BTreeMap, HashSet},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -35,8 +37,8 @@ use modhub::{
         ArchiveSafetyLimits, CommitStage, DiskBudgetInput, InstallBlockedReason,
         InstallChangedEvent, InstallFailureDetail, InstallOpAction, InstallOpCounts,
         InstallOpState, InstallPhase, InstallProgress, InstallTransactionId,
-        InstallTransactionState, InstallTransactionView, IntegritySummary,
-        resolve_target_relative_path,
+        InstallTransactionState, InstallTransactionView, IntegritySummary, ProfileRecoveryView,
+        RecoveryChangedEvent, resolve_target_relative_path,
     },
     jobs::{JobContext, JobId, JobManager, JobOutcome, JobProgress},
     lockfile::{
@@ -98,12 +100,27 @@ impl RuntimeGameGuard for DefaultRuntimeGameGuard {
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum FaultPoint {
+    AfterJournalCreate,
     AfterDownload,
+    AfterStage(usize),
     DuringFirstBackup,
+    AfterBackupBeforeRecord(usize),
     DuringApply(usize),
+    AfterApplyBeforeOpRecord(usize),
+    AfterFsApplied,
     BeforeLockfileWrite,
+    AfterLockfileWriteBeforeStageRecord,
     BeforeSqliteCommit,
+    AfterSqliteCommitBeforeFinalize,
+    AfterFinalizeCompleted,
     DuringRollback,
+    BeforeRecoveryDecision,
+    AfterRecoveryLockfileRestore,
+    DuringRecoveryRollbackOp(usize),
+    BeforeRecoveryRollbackFinalize,
+    BeforeRecoveryRollForwardCommit,
+    BeforeRecoveryRollForwardFinalize,
+    BeforeRecoveryCleanup,
 }
 
 #[cfg(test)]
@@ -155,7 +172,11 @@ struct Inner {
     shutdown: CancellationToken,
     coordinator_notify: Arc<Notify>,
     events: broadcast::Sender<InstallChangedEvent>,
+    recovery_events: broadcast::Sender<RecoveryChangedEvent>,
     sequence: AtomicU64,
+    recovery_sequence: AtomicU64,
+    checking_startup: AtomicBool,
+    recovery_states: Mutex<BTreeMap<ProfileId, ProfileRecoveryView>>,
     runtime: Mutex<RuntimeState>,
     tracker: TaskTracker,
 }
@@ -165,6 +186,7 @@ struct RuntimeState {
     coordinator_active: bool,
     coordinator_job_id: Option<JobId>,
     active_txs: BTreeMap<InstallTransactionId, CancellationToken>,
+    active_pins: BTreeMap<InstallTransactionId, Vec<String>>,
 }
 
 #[derive(Clone)]
@@ -212,22 +234,41 @@ struct PreparedTransaction {
 
 struct PinnedCacheGuard {
     downloads: DownloadManager,
+    inner: Arc<Inner>,
+    tx_id: InstallTransactionId,
     pins: Vec<String>,
 }
 
 impl PinnedCacheGuard {
-    fn new(downloads: DownloadManager) -> Self {
+    fn new(downloads: DownloadManager, inner: Arc<Inner>, tx_id: InstallTransactionId) -> Self {
         Self {
             downloads,
+            inner,
+            tx_id,
             pins: Vec::new(),
         }
     }
 
     fn track_pin(&mut self, sha256: &str) {
-        self.pins.push(sha256.to_ascii_lowercase());
+        let lower = sha256.to_ascii_lowercase();
+        self.pins.push(lower.clone());
+        self.inner
+            .runtime
+            .lock()
+            .unwrap()
+            .active_pins
+            .entry(self.tx_id)
+            .or_default()
+            .push(lower);
     }
 
     async fn unpin_all(&mut self) {
+        self.inner
+            .runtime
+            .lock()
+            .unwrap()
+            .active_pins
+            .remove(&self.tx_id);
         for sha256 in self.pins.drain(..) {
             let _ = self.downloads.set_cache_pin(&sha256, -1).await;
         }
@@ -236,6 +277,12 @@ impl PinnedCacheGuard {
 
 impl Drop for PinnedCacheGuard {
     fn drop(&mut self) {
+        self.inner
+            .runtime
+            .lock()
+            .unwrap()
+            .active_pins
+            .remove(&self.tx_id);
         if self.pins.is_empty() {
             return;
         }
@@ -292,6 +339,7 @@ impl InstallEngine {
         runtime_guard: Arc<dyn RuntimeGameGuard>,
     ) -> Result<Self, AppError> {
         let (events, _) = broadcast::channel(64);
+        let (recovery_events, _) = broadcast::channel(64);
         Ok(Self(Arc::new(Inner {
             storage,
             downloads,
@@ -304,7 +352,11 @@ impl InstallEngine {
             shutdown: CancellationToken::new(),
             coordinator_notify: Arc::new(Notify::new()),
             events,
+            recovery_events,
             sequence: AtomicU64::new(0),
+            recovery_sequence: AtomicU64::new(0),
+            checking_startup: AtomicBool::new(false),
+            recovery_states: Mutex::new(BTreeMap::new()),
             runtime: Mutex::new(RuntimeState::default()),
             tracker: TaskTracker::new(),
         })))
@@ -321,6 +373,7 @@ impl InstallEngine {
         fault_injector: Arc<dyn FaultInjector>,
     ) -> Result<Self, AppError> {
         let (events, _) = broadcast::channel(64);
+        let (recovery_events, _) = broadcast::channel(64);
         Ok(Self(Arc::new(Inner {
             storage,
             downloads,
@@ -332,7 +385,11 @@ impl InstallEngine {
             shutdown: CancellationToken::new(),
             coordinator_notify: Arc::new(Notify::new()),
             events,
+            recovery_events,
             sequence: AtomicU64::new(0),
+            recovery_sequence: AtomicU64::new(0),
+            checking_startup: AtomicBool::new(false),
+            recovery_states: Mutex::new(BTreeMap::new()),
             runtime: Mutex::new(RuntimeState::default()),
             tracker: TaskTracker::new(),
         })))
@@ -508,7 +565,8 @@ impl InstallEngine {
             .prepare_transaction(tx_id, profile_id, request, cancel)
             .await?;
 
-        let mut pinned = PinnedCacheGuard::new(self.0.downloads.clone());
+        let mut pinned =
+            PinnedCacheGuard::new(self.0.downloads.clone(), Arc::clone(&self.0), tx_id);
         let outcome = self
             .run_prepared_transaction(&mut prepared, request, &mut pinned, cancel)
             .await;
@@ -675,6 +733,31 @@ impl InstallEngine {
             }
         }
 
+        if let Some(item) = self
+            .0
+            .storage
+            .install()
+            .inspect_incomplete_for_profile(profile_id)
+            .await?
+            .into_iter()
+            .next()
+        {
+            match item {
+                crate::storage::install::JournalInspectItem::Valid { tx, .. }
+                    if tx.state == InstallTransactionState::NeedsRepair =>
+                {
+                    return Err(AppError::new(ErrorCode::ProfileNeedsRepair, OP));
+                }
+                crate::storage::install::JournalInspectItem::UnsupportedVersion { .. }
+                | crate::storage::install::JournalInspectItem::Corrupted { .. } => {
+                    return Err(AppError::new(ErrorCode::ProfileNeedsRepair, OP));
+                }
+                crate::storage::install::JournalInspectItem::Valid { .. } => {
+                    return Err(AppError::new(ErrorCode::ProfileLocked, OP));
+                }
+            }
+        }
+
         if let Some(expected_rev) = request.context.expected_profile_revision
             && profile.revision != expected_rev
         {
@@ -752,6 +835,11 @@ impl InstallEngine {
             ops: new_ops,
         };
         self.0.storage.install().create_transaction(&new_tx).await?;
+
+        #[cfg(test)]
+        self.0
+            .fault_injector
+            .check(FaultPoint::AfterJournalCreate)?;
 
         Ok(PreparedTransaction {
             tx_id,
@@ -1455,6 +1543,12 @@ impl InstallEngine {
                 .record_op_staged(prepared.tx_id, op.op_index, &staged_meta.rel_path)
                 .await
                 .map_err(|e| (e, None))?;
+
+            #[cfg(test)]
+            self.0
+                .fault_injector
+                .check(FaultPoint::AfterStage(op.op_index))
+                .map_err(|e| (e, None))?;
         }
 
         Ok(())
@@ -1567,6 +1661,12 @@ impl InstallEngine {
             .map_err(|_| (AppError::new(ErrorCode::InstallStorageFailed, OP), None))?
             .map_err(|e| (e, None))?;
 
+            #[cfg(test)]
+            self.0
+                .fault_injector
+                .check(FaultPoint::AfterBackupBeforeRecord(op.op_index))
+                .map_err(|e| (e, None))?;
+
             store
                 .record_op_backed_up(
                     prepared.tx_id,
@@ -1660,6 +1760,12 @@ impl InstallEngine {
                 InstallOpAction::Keep => {}
             }
 
+            #[cfg(test)]
+            self.0
+                .fault_injector
+                .check(FaultPoint::AfterApplyBeforeOpRecord(op.op_index))
+                .map_err(|e| (e, None))?;
+
             store
                 .record_op_state(prepared.tx_id, op.op_index, InstallOpState::Applied)
                 .await
@@ -1712,6 +1818,13 @@ impl InstallEngine {
                 .await);
         }
 
+        #[cfg(test)]
+        if let Err(err) = self.0.fault_injector.check(FaultPoint::AfterFsApplied) {
+            return Err(self
+                .handle_post_backup_failure(prepared, err, None, false, integrity_summary)
+                .await);
+        }
+
         self.emit_progress_view(
             prepared,
             job_id,
@@ -1758,6 +1871,17 @@ impl InstallEngine {
                     .handle_post_backup_failure(prepared, err, None, false, integrity_summary)
                     .await);
             }
+        }
+
+        #[cfg(test)]
+        if let Err(err) = self
+            .0
+            .fault_injector
+            .check(FaultPoint::AfterLockfileWriteBeforeStageRecord)
+        {
+            let code = error_code_of(&err);
+            let _ = store.mark_needs_repair(tx_id, profile_id, code, None).await;
+            return Err(err);
         }
 
         if let Err(err) = store
@@ -1813,6 +1937,11 @@ impl InstallEngine {
             return Err(err);
         }
 
+        #[cfg(test)]
+        self.0
+            .fault_injector
+            .check(FaultPoint::AfterSqliteCommitBeforeFinalize)?;
+
         let finalized = match store.finalize_completed(tx_id).await {
             Ok(rec) => rec,
             Err(err) => {
@@ -1821,6 +1950,11 @@ impl InstallEngine {
                 return Err(err);
             }
         };
+
+        #[cfg(test)]
+        self.0
+            .fault_injector
+            .check(FaultPoint::AfterFinalizeCompleted)?;
 
         // Only remove backups after verified SQLite + lockfile + FS commit AND finalize_completed.
         let paths = self.0.storage.paths().clone();
@@ -1994,13 +2128,7 @@ impl InstallEngine {
             return rb_err;
         }
 
-        // Rollback succeeded: clean up tx dirs and restore profile state.
-        let paths = self.0.storage.paths().clone();
-        let _ = tauri::async_runtime::spawn_blocking(move || {
-            paths.cleanup_install_tx_dirs(profile_id, tx_id)
-        })
-        .await;
-
+        // Rollback succeeded: finalize durable SQLite state FIRST, then clean up tx dirs.
         let terminal_state = if was_cancelled {
             InstallTransactionState::Cancelled
         } else {
@@ -2018,6 +2146,11 @@ impl InstallEngine {
             )
             .await
         {
+            let paths = self.0.storage.paths().clone();
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                paths.cleanup_install_tx_dirs(profile_id, tx_id)
+            })
+            .await;
             self.emit_terminal_from_record(
                 prepared,
                 &rec,
@@ -2104,16 +2237,14 @@ impl InstallEngine {
             if should_remove_target && let Some(ref target_rel) = op.target_rel_path {
                 let paths = self.0.storage.paths().clone();
                 let target_clone = target_rel.clone();
-                let exp_sha = if op.op_state == InstallOpState::Applied {
-                    None
-                } else {
-                    op.actual_sha256.clone()
-                };
+                let exp_sha = op.actual_sha256.clone();
+                let fail_on_mismatch = op.op_state == InstallOpState::Applied;
                 tauri::async_runtime::spawn_blocking(move || {
                     paths.remove_game_file_if_exists_for_rollback(
                         profile_id,
                         &target_clone,
                         exp_sha.as_deref(),
+                        fail_on_mismatch,
                     )
                 })
                 .await

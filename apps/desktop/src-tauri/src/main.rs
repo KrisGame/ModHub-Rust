@@ -17,16 +17,19 @@ mod storage;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use crate::{
-    app_paths::AppPaths, downloads_manager::DownloadManager, error::AppError, storage::Storage,
+    app_paths::AppPaths, downloads_manager::DownloadManager, error::AppError,
+    install_engine::InstallEngine, storage::Storage,
 };
 use modhub::downloads::DOWNLOAD_CHANGED_EVENT;
 use modhub::error;
+use modhub::install::{INSTALL_CHANGED_EVENT, RECOVERY_CHANGED_EVENT};
 use modhub::jobs::{CHANGED_EVENT, JobManager};
 use serde::Serialize;
 use tauri::{Emitter, EventTarget, Manager, RunEvent};
 
 type StorageState = Result<Storage, AppError>;
 type DownloadManagerState = Option<DownloadManager>;
+type InstallEngineState = Option<InstallEngine>;
 
 fn with_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
     builder.invoke_handler(tauri::generate_handler![
@@ -90,6 +93,8 @@ struct Shutdown {
     phase: AtomicU8,
     job_events: tauri::async_runtime::JoinHandle<()>,
     download_events: Option<tauri::async_runtime::JoinHandle<()>>,
+    install_events: Option<tauri::async_runtime::JoinHandle<()>>,
+    recovery_events: Option<tauri::async_runtime::JoinHandle<()>>,
 }
 
 async fn drain_jobs_and_close_storage(jobs: &JobManager, storage: &StorageState) {
@@ -121,10 +126,12 @@ fn main() {
             let jobs = JobManager::new();
             let job_events = forward_main_events(app.handle(), CHANGED_EVENT, jobs.subscribe());
             let mut download_events = None;
+            let mut install_events = None;
+            let mut recovery_events = None;
             let downloads: DownloadManagerState = match &storage {
                 Ok(st) => match DownloadManager::new(st.clone(), jobs.clone()) {
                     Ok(dm) => {
-                        if tauri::async_runtime::block_on(dm.recover_on_startup(true)).is_err() {
+                        if tauri::async_runtime::block_on(dm.recover_on_startup(false)).is_err() {
                             tracing::warn!("Download queue recovery on startup failed");
                         }
                         download_events = Some(forward_main_events(
@@ -141,8 +148,48 @@ fn main() {
                 },
                 Err(_) => None,
             };
+            let install_engine: InstallEngineState = match (&storage, &downloads) {
+                (Ok(st), Some(dm)) => {
+                    match InstallEngine::new(st.clone(), dm.clone(), jobs.clone()) {
+                        Ok(engine) => {
+                            install_events = Some(forward_main_events(
+                                app.handle(),
+                                INSTALL_CHANGED_EVENT,
+                                engine.subscribe(),
+                            ));
+                            recovery_events = Some(forward_main_events(
+                                app.handle(),
+                                RECOVERY_CHANGED_EVENT,
+                                engine.subscribe_recovery(),
+                            ));
+                            if tauri::async_runtime::block_on(engine.recover_on_startup()).is_err()
+                            {
+                                tracing::warn!("Install crash recovery on startup failed");
+                            }
+                            if tauri::async_runtime::block_on(dm.resume_recovered_queue()).is_err()
+                            {
+                                tracing::warn!("Download queue resume after recovery failed");
+                            }
+                            Some(engine)
+                        }
+                        Err(_) => {
+                            tracing::warn!("InstallEngine could not be initialized");
+                            None
+                        }
+                    }
+                }
+                _ => {
+                    if let Some(dm) = &downloads
+                        && tauri::async_runtime::block_on(dm.resume_recovered_queue()).is_err()
+                    {
+                        tracing::warn!("Download queue resume failed");
+                    }
+                    None
+                }
+            };
             app.manage::<StorageState>(storage);
             app.manage::<DownloadManagerState>(downloads);
+            app.manage::<InstallEngineState>(install_engine);
             app.manage(jobs);
             app.manage(catalog::Catalog::new(None));
             app.manage(preview::PreviewService::new());
@@ -150,6 +197,8 @@ fn main() {
                 phase: AtomicU8::new(0),
                 job_events,
                 download_events,
+                install_events,
+                recovery_events,
             });
             Ok(())
         })
@@ -171,6 +220,9 @@ fn main() {
                 }
                 let app = app.clone();
                 tauri::async_runtime::spawn(async move {
+                    if let Some(ie) = app.state::<InstallEngineState>().inner() {
+                        ie.shutdown().await;
+                    }
                     if let Some(dm) = app.state::<DownloadManagerState>().inner() {
                         dm.begin_shutdown();
                     }
@@ -185,6 +237,12 @@ fn main() {
                     let shutdown = app.state::<Shutdown>();
                     shutdown.job_events.abort();
                     if let Some(handle) = &shutdown.download_events {
+                        handle.abort();
+                    }
+                    if let Some(handle) = &shutdown.install_events {
+                        handle.abort();
+                    }
+                    if let Some(handle) = &shutdown.recovery_events {
                         handle.abort();
                     }
                     shutdown.phase.store(2, Ordering::Release);

@@ -3112,3 +3112,5 @@ fn replace_manual_modified_cancel_download_and_corrupt_cache_checks() {
         storage.close().await;
     });
 }
+
+mod recovery;

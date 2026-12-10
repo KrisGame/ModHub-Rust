@@ -805,6 +805,47 @@ impl DownloadManager {
             .await
     }
 
+    pub(crate) async fn cleanup_aborted_install_downloads(
+        &self,
+        download_ids: &[DownloadId],
+        parent_job_id: Option<JobId>,
+    ) -> Result<(), AppError> {
+        let store = self.0.storage.downloads();
+        let cancelled = store
+            .cancel_downloads_for_aborted_install(download_ids, parent_job_id)
+            .await?;
+        for dl_id in cancelled {
+            let _ = self.0.paths.remove_download_part(dl_id);
+            if let Ok(record) = store.get(dl_id).await {
+                let _ = self.emit_change(&record, true).await;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn reconcile_cache_pins_and_evict(
+        &self,
+        active_pinned_sha256s: &[String],
+    ) -> Result<usize, AppError> {
+        let store = self.0.storage.downloads();
+        let cleared = store
+            .reconcile_unpinned_cache(active_pinned_sha256s)
+            .await?;
+        if cleared > 0 {
+            let _ = self.evict_cache_if_needed().await;
+        }
+        Ok(cleared)
+    }
+
+    pub(crate) async fn resume_recovered_queue(&self) -> Result<(), AppError> {
+        let store = self.0.storage.downloads();
+        let unfinished = store.list_unfinished_for_recovery().await?;
+        if unfinished.iter().any(|r| r.state == DownloadState::Queued) {
+            self.ensure_runner_started()?;
+        }
+        Ok(())
+    }
+
     pub(crate) async fn evict_cache_if_needed(&self) -> Result<usize, AppError> {
         let store = self.0.storage.downloads();
         let mut total = store.total_cache_bytes().await?;

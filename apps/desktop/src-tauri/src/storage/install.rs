@@ -9,7 +9,7 @@ use modhub::{
     error::{AppError, ErrorCode},
     install::{
         CommitStage, INSTALL_JOURNAL_SCHEMA_VERSION, InstallBlockedReason, InstallOpAction,
-        InstallOpState, InstallTransactionId, InstallTransactionState,
+        InstallOpState, InstallTransactionId, InstallTransactionState, RecoveryDiagnosticCode,
     },
     jobs::JobId,
     lockfile::LockfileProvenance,
@@ -383,6 +383,47 @@ const SELECT_OPS_BY_TX: &str = "\
     expected_sha256, expected_sha1, expected_sha512, actual_size, actual_sha256, \
     actual_sha1, actual_sha512, integrity_level, backup_size, backup_sha256 \
     FROM install_transaction_ops WHERE tx_id = ? ORDER BY op_index ASC";
+
+pub(crate) enum JournalInspectItem {
+    Valid {
+        tx: Box<InstallTransactionRecord>,
+        ops: Vec<InstallOpRecord>,
+    },
+    UnsupportedVersion {
+        #[allow(dead_code)]
+        tx_id_raw: String,
+        profile_id: Option<ProfileId>,
+        #[allow(dead_code)]
+        schema_version: i64,
+    },
+    Corrupted {
+        #[allow(dead_code)]
+        tx_id_raw: String,
+        profile_id: Option<ProfileId>,
+        reason: RecoveryDiagnosticCode,
+    },
+}
+
+const SELECT_INCOMPLETE_TXS: &str = "\
+    SELECT id, schema_version, profile_id, job_id, source_revision, target_revision, \
+    source_profile_state, plan_revision, plan_fingerprint, datapack_world, state, \
+    commit_stage, lockfile_committed, sqlite_committed, lockfile_had_previous, \
+    lockfile_backup_rel_path, lockfile_backup_sha256, error_code, error_message_key, \
+    blocked_reason_json, created_at, updated_at, completed_at \
+    FROM install_transactions \
+    WHERE state NOT IN ('completed', 'rolled_back', 'cancelled', 'failed') \
+    ORDER BY updated_at DESC";
+
+const SELECT_INCOMPLETE_TXS_FOR_PROFILE: &str = "\
+    SELECT id, schema_version, profile_id, job_id, source_revision, target_revision, \
+    source_profile_state, plan_revision, plan_fingerprint, datapack_world, state, \
+    commit_stage, lockfile_committed, sqlite_committed, lockfile_had_previous, \
+    lockfile_backup_rel_path, lockfile_backup_sha256, error_code, error_message_key, \
+    blocked_reason_json, created_at, updated_at, completed_at \
+    FROM install_transactions \
+    WHERE profile_id = ? \
+      AND state NOT IN ('completed', 'rolled_back', 'cancelled', 'failed') \
+    ORDER BY updated_at DESC";
 
 #[derive(Clone)]
 pub(crate) struct InstallJournalStore {
@@ -1172,6 +1213,450 @@ impl InstallJournalStore {
         tx.commit().await.map_err(|_| storage_err())?;
         InstallTransactionRecord::try_from(updated)
     }
+
+    /// Inspects incomplete (non-terminal or `needs_repair`) journal rows gracefully,
+    /// isolating unsupported schema versions and corrupted rows without failing
+    /// recovery for other profiles or destroying user/backup data.
+    pub(crate) async fn inspect_incomplete_transactions(
+        &self,
+    ) -> Result<Vec<JournalInspectItem>, AppError> {
+        let rows: Vec<TransactionRow> = sqlx::query_as(SELECT_INCOMPLETE_TXS)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|_| AppError::new(ErrorCode::InstallStorageFailed, "install_journal_read"))?;
+        self.inspect_rows(rows).await
+    }
+
+    pub(crate) async fn inspect_incomplete_for_profile(
+        &self,
+        profile_id: ProfileId,
+    ) -> Result<Vec<JournalInspectItem>, AppError> {
+        let rows: Vec<TransactionRow> = sqlx::query_as(SELECT_INCOMPLETE_TXS_FOR_PROFILE)
+            .bind(profile_id.as_hyphenated())
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|_| AppError::new(ErrorCode::InstallStorageFailed, "install_journal_read"))?;
+        self.inspect_rows(rows).await
+    }
+
+    async fn inspect_rows(
+        &self,
+        rows: Vec<TransactionRow>,
+    ) -> Result<Vec<JournalInspectItem>, AppError> {
+        let mut items = Vec::with_capacity(rows.len());
+        for row in rows {
+            let tx_id_raw = row.id.clone();
+            let profile_id = ProfileId::parse_str(&row.profile_id).ok();
+            if row.schema_version != i64::from(INSTALL_JOURNAL_SCHEMA_VERSION) {
+                items.push(JournalInspectItem::UnsupportedVersion {
+                    tx_id_raw,
+                    profile_id,
+                    schema_version: row.schema_version,
+                });
+                continue;
+            }
+            let tx = match InstallTransactionRecord::try_from(row) {
+                Ok(tx) => tx,
+                Err(_) => {
+                    items.push(JournalInspectItem::Corrupted {
+                        tx_id_raw,
+                        profile_id,
+                        reason: RecoveryDiagnosticCode::JournalCorrupted,
+                    });
+                    continue;
+                }
+            };
+            let ops = match self.list_ops(tx.id).await {
+                Ok(ops) if validate_journal_ops(&ops) => ops,
+                _ => {
+                    items.push(JournalInspectItem::Corrupted {
+                        tx_id_raw,
+                        profile_id: Some(tx.profile_id),
+                        reason: RecoveryDiagnosticCode::JournalCorrupted,
+                    });
+                    continue;
+                }
+            };
+            items.push(JournalInspectItem::Valid {
+                tx: Box::new(tx),
+                ops,
+            });
+        }
+        Ok(items)
+    }
+
+    pub(crate) async fn get_tx_terminal_status(
+        &self,
+        tx_id: InstallTransactionId,
+    ) -> Result<Option<InstallTransactionState>, AppError> {
+        let row: Option<TransactionRow> = sqlx::query_as(SELECT_TX_BY_ID)
+            .bind(tx_id.as_hyphenated())
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|_| AppError::new(ErrorCode::InstallStorageFailed, "install_journal_read"))?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let record = InstallTransactionRecord::try_from(row)?;
+        Ok(Some(record.state))
+    }
+
+    pub(crate) async fn list_profiles_in_state(
+        &self,
+        state: ProfileState,
+    ) -> Result<Vec<ProfileId>, AppError> {
+        let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM profiles WHERE state = ?")
+            .bind(state.as_str())
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|_| AppError::new(ErrorCode::ProfileStorageFailed, "list_profiles_state"))?;
+        let mut out = Vec::new();
+        for raw in ids {
+            if let Ok(pid) = ProfileId::parse_str(&raw) {
+                out.push(pid);
+            }
+        }
+        Ok(out)
+    }
+
+    pub(crate) async fn begin_recovery_for_transaction(
+        &self,
+        tx_id: InstallTransactionId,
+        profile_id: ProfileId,
+        next_tx_state: InstallTransactionState,
+        mark_profile_installing: bool,
+    ) -> Result<InstallTransactionRecord, AppError> {
+        const OP: &str = "install_recovery_begin";
+        let storage_err = || AppError::new(ErrorCode::InstallStorageFailed, OP);
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|_| storage_err())?;
+
+        let row: TransactionRow = sqlx::query_as(SELECT_TX_BY_ID)
+            .bind(tx_id.as_hyphenated())
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|_| storage_err())?;
+        let current = InstallTransactionRecord::try_from(row)?;
+        if !current.state.can_transition_to(next_tx_state) {
+            return Err(storage_err());
+        }
+
+        if mark_profile_installing {
+            let p_state: Option<String> =
+                sqlx::query_scalar("SELECT state FROM profiles WHERE id = ?")
+                    .bind(profile_id.as_hyphenated())
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(|_| storage_err())?;
+            match p_state.as_deref() {
+                Some("running") | Some("deleting") => {
+                    return Err(AppError::new(ErrorCode::ProfileLocked, OP));
+                }
+                Some("installing") => {}
+                Some(other)
+                    if other == current.source_profile_state.as_str()
+                        || other == ProfileState::NeedsRepair.as_str() =>
+                {
+                    let res = sqlx::query(
+                        "UPDATE profiles \
+                         SET state = 'installing', updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') \
+                         WHERE id = ? AND revision = ?",
+                    )
+                    .bind(profile_id.as_hyphenated())
+                    .bind(current.source_revision.hyphenated().to_string())
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|_| storage_err())?;
+                    if res.rows_affected() != 1 {
+                        return Err(AppError::new(ErrorCode::ProfileRevisionMismatch, OP));
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        sqlx::query(
+            "UPDATE install_transactions \
+             SET state = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') \
+             WHERE id = ?",
+        )
+        .bind(next_tx_state.as_str())
+        .bind(tx_id.as_hyphenated())
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| storage_err())?;
+
+        let updated: TransactionRow = sqlx::query_as(SELECT_TX_BY_ID)
+            .bind(tx_id.as_hyphenated())
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|_| storage_err())?;
+        tx.commit().await.map_err(|_| storage_err())?;
+        InstallTransactionRecord::try_from(updated)
+    }
+
+    pub(crate) async fn record_op_state_recovery(
+        &self,
+        tx_id: InstallTransactionId,
+        op_index: usize,
+        next: InstallOpState,
+    ) -> Result<(), AppError> {
+        const OP: &str = "install_recovery_op_state";
+        let storage_err = || AppError::new(ErrorCode::InstallStorageFailed, OP);
+        let op_index_i64 = i64::try_from(op_index).map_err(|_| storage_err())?;
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|_| storage_err())?;
+        let state_str: String = sqlx::query_scalar(
+            "SELECT op_state FROM install_transaction_ops WHERE tx_id = ? AND op_index = ?",
+        )
+        .bind(tx_id.as_hyphenated())
+        .bind(op_index_i64)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|_| storage_err())?;
+        let current = InstallOpState::parse_db(&state_str)?;
+        if current == next {
+            tx.commit().await.map_err(|_| storage_err())?;
+            return Ok(());
+        }
+        if !current.can_transition_to(next) {
+            return Err(storage_err());
+        }
+        sqlx::query(
+            "UPDATE install_transaction_ops SET op_state = ? WHERE tx_id = ? AND op_index = ?",
+        )
+        .bind(next.as_str())
+        .bind(tx_id.as_hyphenated())
+        .bind(op_index_i64)
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| storage_err())?;
+        tx.commit().await.map_err(|_| storage_err())?;
+        Ok(())
+    }
+
+    pub(crate) async fn commit_profile_and_journal_from_recovery(
+        &self,
+        tx_id: InstallTransactionId,
+        profile_id: ProfileId,
+        source_revision: Uuid,
+        target_revision: Uuid,
+    ) -> Result<(), AppError> {
+        const OP: &str = "install_recovery_commit_sqlite";
+        let storage_err = || AppError::new(ErrorCode::InstallStorageFailed, OP);
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|_| storage_err())?;
+
+        let row: TransactionRow = sqlx::query_as(SELECT_TX_BY_ID)
+            .bind(tx_id.as_hyphenated())
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|_| storage_err())?;
+        let current = InstallTransactionRecord::try_from(row)?;
+        if current.state != InstallTransactionState::Committing {
+            return Err(storage_err());
+        }
+
+        let profile_meta: Option<(String, String)> =
+            sqlx::query_as("SELECT state, revision FROM profiles WHERE id = ?")
+                .bind(profile_id.as_hyphenated())
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(|_| storage_err())?;
+        let (p_state, p_rev) =
+            profile_meta.ok_or_else(|| AppError::new(ErrorCode::ProfileNotFound, OP))?;
+        let source_rev_str = source_revision.hyphenated().to_string();
+        let target_rev_str = target_revision.hyphenated().to_string();
+
+        if p_rev == target_rev_str {
+            if !matches!(p_state.as_str(), "installing" | "needs_repair" | "ready") {
+                return Err(AppError::new(ErrorCode::ProfileInvalidState, OP));
+            }
+            if p_state != "ready" {
+                let res = sqlx::query(
+                    "UPDATE profiles \
+                     SET state = 'ready', updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') \
+                     WHERE id = ? AND revision = ? AND state IN ('installing', 'needs_repair')",
+                )
+                .bind(profile_id.as_hyphenated())
+                .bind(&target_rev_str)
+                .execute(&mut *tx)
+                .await
+                .map_err(|_| storage_err())?;
+                if res.rows_affected() != 1 {
+                    return Err(AppError::new(ErrorCode::ProfileInvalidState, OP));
+                }
+            }
+        } else if p_rev == source_rev_str
+            && matches!(p_state.as_str(), "installing" | "needs_repair")
+        {
+            let profile_res = sqlx::query(
+                "UPDATE profiles \
+                 SET state = 'ready', revision = ?, \
+                     updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') \
+                 WHERE id = ? AND revision = ?",
+            )
+            .bind(&target_rev_str)
+            .bind(profile_id.as_hyphenated())
+            .bind(&source_rev_str)
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| storage_err())?;
+            if profile_res.rows_affected() != 1 {
+                return Err(AppError::new(ErrorCode::ProfileRevisionMismatch, OP));
+            }
+        } else {
+            return Err(AppError::new(ErrorCode::ProfileRevisionMismatch, OP));
+        }
+
+        if current.commit_stage != CommitStage::SqliteCommitted
+            && current.commit_stage != CommitStage::Finalized
+        {
+            sqlx::query(
+                "UPDATE install_transactions \
+                 SET commit_stage = 'sqlite_committed', lockfile_committed = 1, sqlite_committed = 1, \
+                     error_code = NULL, error_message_key = NULL, blocked_reason_json = NULL, \
+                     updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') \
+                 WHERE id = ?",
+            )
+            .bind(tx_id.as_hyphenated())
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| storage_err())?;
+        }
+
+        tx.commit().await.map_err(|_| storage_err())?;
+        Ok(())
+    }
+
+    pub(crate) async fn finalize_rollback_recovery(
+        &self,
+        tx_id: InstallTransactionId,
+        profile_id: ProfileId,
+        source_revision: Uuid,
+        source_state: ProfileState,
+        error: Option<(ErrorCode, Option<&InstallBlockedReason>)>,
+    ) -> Result<InstallTransactionRecord, AppError> {
+        const OP: &str = "install_recovery_rollback_finalize";
+        let storage_err = || AppError::new(ErrorCode::InstallStorageFailed, OP);
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|_| storage_err())?;
+
+        let row: TransactionRow = sqlx::query_as(SELECT_TX_BY_ID)
+            .bind(tx_id.as_hyphenated())
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|_| storage_err())?;
+        let current = InstallTransactionRecord::try_from(row)?;
+        if !current
+            .state
+            .can_transition_to(InstallTransactionState::RolledBack)
+        {
+            return Err(storage_err());
+        }
+
+        let profile_state_now: Option<String> =
+            sqlx::query_scalar("SELECT state FROM profiles WHERE id = ?")
+                .bind(profile_id.as_hyphenated())
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(|_| storage_err())?;
+        if matches!(
+            profile_state_now.as_deref(),
+            Some("installing") | Some("needs_repair")
+        ) {
+            sqlx::query(
+                "UPDATE profiles \
+                 SET state = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') \
+                 WHERE id = ? AND state IN ('installing', 'needs_repair') AND revision = ?",
+            )
+            .bind(source_state.as_str())
+            .bind(profile_id.as_hyphenated())
+            .bind(source_revision.hyphenated().to_string())
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| storage_err())?;
+        }
+
+        let blocked_json = error
+            .as_ref()
+            .and_then(|(_, b)| b.as_ref())
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|_| storage_err())?;
+        sqlx::query(
+            "UPDATE install_transactions \
+             SET state = 'rolled_back', commit_stage = 'not_started', \
+                 lockfile_committed = 0, sqlite_committed = 0, \
+                 error_code = ?, error_message_key = ?, blocked_reason_json = ?, \
+                 updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), \
+                 completed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') \
+             WHERE id = ?",
+        )
+        .bind(error.as_ref().map(|(c, _)| c.label()))
+        .bind(error.as_ref().map(|(c, _)| c.message_key()))
+        .bind(blocked_json)
+        .bind(tx_id.as_hyphenated())
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| storage_err())?;
+
+        let updated: TransactionRow = sqlx::query_as(SELECT_TX_BY_ID)
+            .bind(tx_id.as_hyphenated())
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|_| storage_err())?;
+        tx.commit().await.map_err(|_| storage_err())?;
+        InstallTransactionRecord::try_from(updated)
+    }
+
+    pub(crate) async fn mark_profile_needs_repair_only(
+        &self,
+        profile_id: ProfileId,
+    ) -> Result<(), AppError> {
+        const OP: &str = "install_mark_profile_needs_repair";
+        let storage_err = || AppError::new(ErrorCode::InstallStorageFailed, OP);
+        sqlx::query(
+            "UPDATE profiles \
+             SET state = 'needs_repair', updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') \
+             WHERE id = ? AND state NOT IN ('running', 'deleting', 'archived')",
+        )
+        .bind(profile_id.as_hyphenated())
+        .execute(&self.pool)
+        .await
+        .map_err(|_| storage_err())?;
+        Ok(())
+    }
+}
+
+fn validate_journal_ops(ops: &[InstallOpRecord]) -> bool {
+    if ops.is_empty() {
+        return false;
+    }
+    for (idx, op) in ops.iter().enumerate() {
+        if op.op_index != idx {
+            return false;
+        }
+        if op.action_kind.needs_artifact() && op.target_rel_path.is_none() {
+            return false;
+        }
+        if op.action_kind.needs_backup() && op.source_rel_path.is_none() {
+            return false;
+        }
+    }
+    true
 }
 
 #[allow(dead_code)]

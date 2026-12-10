@@ -48,6 +48,17 @@ pub(crate) struct StagedFileMeta {
     pub(crate) sha512: String,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum InspectedFileState {
+    Missing,
+    Present {
+        size_bytes: u64,
+        sha256: String,
+        sha1: String,
+        sha512: String,
+    },
+}
+
 impl AppPaths {
     pub(crate) fn prepare_install_tx_dirs(
         &self,
@@ -108,6 +119,284 @@ impl AppPaths {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
             Err(e) => Err(map_install_fs_error(OP)(e)),
         }
+    }
+
+    pub(crate) fn list_profile_install_tx_dirs(
+        &self,
+        profile_id: ProfileId,
+    ) -> Result<Vec<String>, AppError> {
+        const OP: &str = "list_profile_install_tx_dirs";
+        let dirs = self.verify_profile_dir(profile_id)?;
+        let meta_dir = match verify_real_dir(&dirs.root, "meta") {
+            Ok(dir) => dir,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(map_install_fs_error(OP)(e)),
+        };
+        let install_dir = match verify_real_dir(&meta_dir, "install") {
+            Ok(dir) => dir,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(map_install_fs_error(OP)(e)),
+        };
+        let mut out = Vec::new();
+        for entry in fs::read_dir(&install_dir).map_err(map_install_fs_error(OP))? {
+            let entry = entry.map_err(map_install_fs_error(OP))?;
+            let meta = entry
+                .path()
+                .symlink_metadata()
+                .map_err(map_install_fs_error(OP))?;
+            if redirects(&meta) {
+                return Err(AppError::new(ErrorCode::PathInvalid, OP));
+            }
+            let name = entry
+                .file_name()
+                .into_string()
+                .map_err(|_| AppError::new(ErrorCode::PathInvalid, OP))?;
+            validate_single_segment(&name).map_err(map_install_fs_error(OP))?;
+            if meta.is_dir() {
+                out.push(name);
+            }
+        }
+        out.sort();
+        Ok(out)
+    }
+
+    pub(crate) fn list_profiles_with_install_tx_dirs(&self) -> Result<Vec<ProfileId>, AppError> {
+        const OP: &str = "list_profiles_with_install_tx_dirs";
+        let root = match self.canonical_root_io(false) {
+            Ok(r) => r,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(map_install_fs_error(OP)(e)),
+        };
+        let profiles_dir = match verify_real_dir(&root, "profiles") {
+            Ok(dir) => dir,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(map_install_fs_error(OP)(e)),
+        };
+        let mut out = Vec::new();
+        for entry in fs::read_dir(&profiles_dir).map_err(map_install_fs_error(OP))? {
+            let entry = entry.map_err(map_install_fs_error(OP))?;
+            let name = match entry.file_name().into_string() {
+                Ok(n) => n,
+                Err(_) => continue,
+            };
+            let Ok(pid) = ProfileId::parse_str(&name) else {
+                continue;
+            };
+            let meta = entry
+                .path()
+                .symlink_metadata()
+                .map_err(map_install_fs_error(OP))?;
+            if redirects(&meta) || !meta.is_dir() {
+                if redirects(&meta) {
+                    out.push(pid);
+                }
+                continue;
+            }
+            match self.list_profile_install_tx_dirs(pid) {
+                Ok(dirs) if !dirs.is_empty() => out.push(pid),
+                Err(err)
+                    if matches!(
+                        serde_json::to_value(&err)
+                            .ok()
+                            .and_then(|v| v.get("code").and_then(|c| c.as_str()).map(str::to_owned))
+                            .as_deref(),
+                        Some("PATH_INVALID")
+                    ) =>
+                {
+                    out.push(pid);
+                }
+                _ => {}
+            }
+        }
+        Ok(out)
+    }
+
+    pub(crate) fn remove_tx_dir_by_name(
+        &self,
+        profile_id: ProfileId,
+        dir_name: &str,
+    ) -> Result<(), AppError> {
+        const OP: &str = "cleanup_install_tx_dir";
+        validate_single_segment(dir_name).map_err(map_install_fs_error(OP))?;
+        let dirs = self.verify_profile_dir(profile_id)?;
+        let meta_dir = match verify_real_dir(&dirs.root, "meta") {
+            Ok(dir) => dir,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(map_install_fs_error(OP)(e)),
+        };
+        let install_dir = match verify_real_dir(&meta_dir, "install") {
+            Ok(dir) => dir,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(map_install_fs_error(OP)(e)),
+        };
+        let tx_dir = match verify_real_dir(&install_dir, dir_name) {
+            Ok(dir) => dir,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(map_install_fs_error(OP)(e)),
+        };
+        remove_dir_no_follow(&tx_dir, 0).map_err(map_install_fs_error(OP))
+    }
+
+    pub(crate) fn inspect_profile_game_file(
+        &self,
+        profile_id: ProfileId,
+        rel_path: &str,
+    ) -> Result<InspectedFileState, AppError> {
+        const OP: &str = "inspect_profile_game_file";
+        let dirs = self.verify_profile_dir(profile_id)?;
+        let segments = split_validated_rel_path(rel_path)?;
+        let (filename, parent_segments) = segments
+            .split_last()
+            .ok_or_else(|| AppError::new(ErrorCode::PathInvalid, OP))?;
+        let mut cur = dirs.game;
+        for seg in parent_segments {
+            match verify_real_dir(&cur, seg) {
+                Ok(next) => cur = next,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    return Ok(InspectedFileState::Missing);
+                }
+                Err(e) => return Err(map_install_fs_error(OP)(e)),
+            }
+        }
+        inspect_regular_file_no_follow(&cur.join(filename), OP)
+    }
+
+    pub(crate) fn inspect_tx_backup_file(
+        &self,
+        profile_id: ProfileId,
+        tx_id: InstallTransactionId,
+        backup_rel_path: &str,
+    ) -> Result<InspectedFileState, AppError> {
+        const OP: &str = "inspect_tx_backup_file";
+        let backup_name = backup_rel_path
+            .strip_prefix("backup/")
+            .ok_or_else(|| AppError::new(ErrorCode::PathInvalid, OP))?;
+        validate_single_segment(backup_name).map_err(map_install_fs_error(OP))?;
+        let dirs = self.verify_profile_dir(profile_id)?;
+        let meta = match verify_real_dir(&dirs.root, "meta") {
+            Ok(d) => d,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Ok(InspectedFileState::Missing);
+            }
+            Err(e) => return Err(map_install_fs_error(OP)(e)),
+        };
+        let install_root = match verify_real_dir(&meta, "install") {
+            Ok(d) => d,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Ok(InspectedFileState::Missing);
+            }
+            Err(e) => return Err(map_install_fs_error(OP)(e)),
+        };
+        let tx_root = match verify_real_dir(&install_root, &tx_id.as_hyphenated()) {
+            Ok(d) => d,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Ok(InspectedFileState::Missing);
+            }
+            Err(e) => return Err(map_install_fs_error(OP)(e)),
+        };
+        let backup_dir = match verify_real_dir(&tx_root, "backup") {
+            Ok(d) => d,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Ok(InspectedFileState::Missing);
+            }
+            Err(e) => return Err(map_install_fs_error(OP)(e)),
+        };
+        inspect_regular_file_no_follow(&backup_dir.join(backup_name), OP)
+    }
+
+    pub(crate) fn inspect_tx_staged_file(
+        &self,
+        profile_id: ProfileId,
+        tx_id: InstallTransactionId,
+        staged_rel_path: &str,
+    ) -> Result<InspectedFileState, AppError> {
+        const OP: &str = "inspect_tx_staged_file";
+        let stage_name = staged_rel_path
+            .strip_prefix("staged/")
+            .ok_or_else(|| AppError::new(ErrorCode::PathInvalid, OP))?;
+        validate_single_segment(stage_name).map_err(map_install_fs_error(OP))?;
+        let dirs = self.verify_profile_dir(profile_id)?;
+        let meta = match verify_real_dir(&dirs.root, "meta") {
+            Ok(d) => d,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Ok(InspectedFileState::Missing);
+            }
+            Err(e) => return Err(map_install_fs_error(OP)(e)),
+        };
+        let install_root = match verify_real_dir(&meta, "install") {
+            Ok(d) => d,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Ok(InspectedFileState::Missing);
+            }
+            Err(e) => return Err(map_install_fs_error(OP)(e)),
+        };
+        let tx_root = match verify_real_dir(&install_root, &tx_id.as_hyphenated()) {
+            Ok(d) => d,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Ok(InspectedFileState::Missing);
+            }
+            Err(e) => return Err(map_install_fs_error(OP)(e)),
+        };
+        let staged_dir = match verify_real_dir(&tx_root, "staged") {
+            Ok(d) => d,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Ok(InspectedFileState::Missing);
+            }
+            Err(e) => return Err(map_install_fs_error(OP)(e)),
+        };
+        inspect_regular_file_no_follow(&staged_dir.join(stage_name), OP)
+    }
+
+    pub(crate) fn read_tx_lockfile_backup_bytes(
+        &self,
+        profile_id: ProfileId,
+        tx_id: InstallTransactionId,
+    ) -> Result<Option<(Vec<u8>, String)>, AppError> {
+        const OP: &str = "read_tx_lockfile_backup";
+        let dirs = self.verify_profile_dir(profile_id)?;
+        let meta = match verify_real_dir(&dirs.root, "meta") {
+            Ok(d) => d,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(map_install_fs_error(OP)(e)),
+        };
+        let install_root = match verify_real_dir(&meta, "install") {
+            Ok(d) => d,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(map_install_fs_error(OP)(e)),
+        };
+        let tx_root = match verify_real_dir(&install_root, &tx_id.as_hyphenated()) {
+            Ok(d) => d,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(map_install_fs_error(OP)(e)),
+        };
+        let backup_dir = match verify_real_dir(&tx_root, "backup") {
+            Ok(d) => d,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(map_install_fs_error(OP)(e)),
+        };
+        let backup_abs = backup_dir.join("lockfile.json.bak");
+        let meta = match backup_abs.symlink_metadata() {
+            Ok(m) => m,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(map_install_fs_error(OP)(e)),
+        };
+        if !meta.is_file() || redirects(&meta) {
+            return Err(AppError::new(ErrorCode::PathInvalid, OP));
+        }
+        if meta.len() > MAX_LOCKFILE_BYTES {
+            return Err(AppError::new(ErrorCode::LocalLimitExceeded, OP));
+        }
+        let mut src = open_file_no_follow(&backup_abs).map_err(map_install_fs_error(OP))?;
+        let mut bytes = Vec::new();
+        Read::by_ref(&mut src)
+            .take(MAX_LOCKFILE_BYTES.saturating_add(1))
+            .read_to_end(&mut bytes)
+            .map_err(map_install_fs_error(OP))?;
+        if bytes.len() as u64 > MAX_LOCKFILE_BYTES {
+            return Err(AppError::new(ErrorCode::LocalLimitExceeded, OP));
+        }
+        let sha256 = hex::encode(Sha256::digest(&bytes));
+        Ok(Some((bytes, sha256)))
     }
 
     /// Checks all parent components in `profiles/<uuid>/game/` without following
@@ -405,6 +694,7 @@ impl AppPaths {
         profile_id: ProfileId,
         target_rel_path: &str,
         expected_sha256: Option<&str>,
+        fail_on_hash_mismatch: bool,
     ) -> Result<(), AppError> {
         const OP: &str = "rollback_remove_file";
         let dirs = self.verify_profile_dir(profile_id)?;
@@ -442,6 +732,9 @@ impl AppPaths {
             }
             let actual = hex::encode(hasher.finalize());
             if !actual.eq_ignore_ascii_case(exp_sha) {
+                if fail_on_hash_mismatch {
+                    return Err(AppError::new(ErrorCode::InstallConflict, OP));
+                }
                 return Ok(());
             }
         }
@@ -463,7 +756,7 @@ impl AppPaths {
     ) -> Result<(), AppError> {
         const OP: &str = "rollback_restore_backup";
         let tx_dirs = self
-            .verify_install_tx_dirs_io(profile_id, tx_id)
+            .verify_install_backup_and_ensure_staged_io(profile_id, tx_id)
             .map_err(map_install_fs_error(OP))?;
         let backup_name = backup_rel_path
             .strip_prefix("backup/")
@@ -600,9 +893,7 @@ impl AppPaths {
                 let _ = fs::remove_file(&tmp_abs);
                 return Err(AppError::new(ErrorCode::PathInvalid, OP));
             }
-            clear_windows_readonly(&target_abs, &m)
-                .and_then(|()| fs::remove_file(&target_abs))
-                .map_err(map_install_fs_error(OP))?;
+            clear_windows_readonly(&target_abs, &m).map_err(map_install_fs_error(OP))?;
         }
         fs::rename(&tmp_abs, &target_abs).map_err(map_install_fs_error(OP))?;
         Ok(())
@@ -643,7 +934,7 @@ impl AppPaths {
             return Err(AppError::new(ErrorCode::PathInvalid, OP));
         }
         let tx_dirs = self
-            .verify_install_tx_dirs_io(profile_id, tx_id)
+            .verify_install_backup_and_ensure_staged_io(profile_id, tx_id)
             .map_err(map_install_fs_error(OP))?;
         let backup_abs = tx_dirs.backup_dir.join("lockfile.json.bak");
         let mut src = open_file_no_follow(&backup_abs).map_err(map_install_fs_error(OP))?;
@@ -693,6 +984,24 @@ impl AppPaths {
         let tx_root = verify_real_dir(&install_root, &tx_id.as_hyphenated())?;
         let backup_dir = verify_real_dir(&tx_root, "backup")?;
         let staged_dir = verify_real_dir(&tx_root, "staged")?;
+        Ok(InstallTxDirs {
+            tx_root,
+            backup_dir,
+            staged_dir,
+        })
+    }
+
+    fn verify_install_backup_and_ensure_staged_io(
+        &self,
+        profile_id: ProfileId,
+        tx_id: InstallTransactionId,
+    ) -> io::Result<InstallTxDirs> {
+        let dirs = self.verify_profile_dir_io(profile_id)?;
+        let meta = verify_real_dir(&dirs.root, "meta")?;
+        let install_root = verify_real_dir(&meta, "install")?;
+        let tx_root = verify_real_dir(&install_root, &tx_id.as_hyphenated())?;
+        let backup_dir = verify_real_dir(&tx_root, "backup")?;
+        let staged_dir = ensure_real_dir(&tx_root, "staged")?;
         Ok(InstallTxDirs {
             tx_root,
             backup_dir,
@@ -1008,6 +1317,43 @@ fn open_create_new_no_follow(path: &Path) -> io::Result<File> {
         ));
     }
     Ok(file)
+}
+
+fn inspect_regular_file_no_follow(
+    path: &Path,
+    op: &'static str,
+) -> Result<InspectedFileState, AppError> {
+    let meta = match path.symlink_metadata() {
+        Ok(m) => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(InspectedFileState::Missing),
+        Err(e) => return Err(map_install_fs_error(op)(e)),
+    };
+    if !meta.is_file() || redirects(&meta) {
+        return Err(AppError::new(ErrorCode::PathInvalid, op));
+    }
+    let mut file = open_file_no_follow(path).map_err(map_install_fs_error(op))?;
+    let mut h256 = Sha256::new();
+    let mut h1 = Sha1::new();
+    let mut h512 = Sha512::new();
+    let mut buf = [0u8; 64 * 1024];
+    let mut total = 0u64;
+    loop {
+        let n = file.read(&mut buf).map_err(map_install_fs_error(op))?;
+        if n == 0 {
+            break;
+        }
+        let slice = &buf[..n];
+        h256.update(slice);
+        h1.update(slice);
+        h512.update(slice);
+        total = total.saturating_add(n as u64);
+    }
+    Ok(InspectedFileState::Present {
+        size_bytes: total,
+        sha256: hex::encode(h256.finalize()),
+        sha1: hex::encode(h1.finalize()),
+        sha512: hex::encode(h512.finalize()),
+    })
 }
 
 fn map_install_fs_error(op: &'static str) -> impl FnOnce(io::Error) -> AppError {

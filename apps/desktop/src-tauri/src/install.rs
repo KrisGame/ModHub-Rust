@@ -13,12 +13,13 @@ use crate::{
     error::{AppError, ErrorCode},
     jobs::JobId,
     lockfile::{is_disabled_filename, is_safe_path_component},
-    profiles::ProfileId,
+    profiles::{ProfileId, ProfileState},
     providers::ContentKind,
 };
 
 pub const INSTALL_JOURNAL_SCHEMA_VERSION: u32 = 1;
 pub const INSTALL_CHANGED_EVENT: &str = "install:changed";
+pub const RECOVERY_CHANGED_EVENT: &str = "install:recovery_changed";
 
 pub const MAX_INSTALL_OPS: usize = 2_048;
 pub const MAX_INSTALL_FILENAME_LEN: usize = 256;
@@ -147,13 +148,27 @@ impl InstallTransactionState {
                 Self::Downloading
                     | Self::Verifying
                     | Self::BackingUp
+                    | Self::RollingBack
                     | Self::Cancelled
                     | Self::Failed
+                    | Self::NeedsRepair
             ),
-            Self::Downloading => matches!(next, Self::Verifying | Self::Cancelled | Self::Failed),
+            Self::Downloading => matches!(
+                next,
+                Self::Verifying
+                    | Self::RollingBack
+                    | Self::Cancelled
+                    | Self::Failed
+                    | Self::NeedsRepair
+            ),
             Self::Verifying => matches!(
                 next,
-                Self::BackingUp | Self::Applying | Self::Cancelled | Self::Failed
+                Self::BackingUp
+                    | Self::Applying
+                    | Self::RollingBack
+                    | Self::Cancelled
+                    | Self::Failed
+                    | Self::NeedsRepair
             ),
             Self::BackingUp => matches!(
                 next,
@@ -175,11 +190,8 @@ impl InstallTransactionState {
                 next,
                 Self::RolledBack | Self::Cancelled | Self::Failed | Self::NeedsRepair
             ),
-            Self::Completed
-            | Self::RolledBack
-            | Self::Cancelled
-            | Self::Failed
-            | Self::NeedsRepair => false,
+            Self::NeedsRepair => matches!(next, Self::Committing | Self::RollingBack),
+            Self::Completed | Self::RolledBack | Self::Cancelled | Self::Failed => false,
         }
     }
 
@@ -359,7 +371,12 @@ impl InstallOpState {
         match self {
             Self::Pending => matches!(
                 next,
-                Self::ArtifactReady | Self::BackedUp | Self::Staged | Self::Applied | Self::Failed
+                Self::ArtifactReady
+                    | Self::BackedUp
+                    | Self::Staged
+                    | Self::Applied
+                    | Self::RolledBack
+                    | Self::Failed
             ),
             Self::ArtifactReady => matches!(
                 next,
@@ -389,7 +406,11 @@ pub enum InstallPhase {
     BackingUp,
     Installing,
     Committing,
+    CheckingRecovery,
+    Recovering,
     RollingBack,
+    FinalizingCommit,
+    Recovered,
     Completed,
     Cancelled,
     Failed,
@@ -581,6 +602,167 @@ pub struct InstallChangedEvent {
     pub timestamp: u64,
     pub entity_id: InstallTransactionId,
     pub transaction: InstallTransactionView,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "reason", rename_all = "snake_case")]
+pub enum ProfileLockReason {
+    CheckingRecovery,
+    Recovering,
+    RollingBack,
+    FinalizingCommit,
+    Installing,
+    Running,
+    Deleting,
+    NeedsRepair,
+    Busy,
+}
+
+impl ProfileLockReason {
+    pub fn as_code(&self) -> &'static str {
+        match self {
+            Self::CheckingRecovery => "checking_recovery",
+            Self::Recovering => "recovering",
+            Self::RollingBack => "rolling_back",
+            Self::FinalizingCommit => "finalizing_commit",
+            Self::Installing => "installing",
+            Self::Running => "running",
+            Self::Deleting => "deleting",
+            Self::NeedsRepair => "needs_repair",
+            Self::Busy => "busy",
+        }
+    }
+
+    pub fn message_key(&self) -> &'static str {
+        match self {
+            Self::CheckingRecovery => "install.lock.checking_recovery",
+            Self::Recovering => "install.lock.recovering",
+            Self::RollingBack => "install.lock.rolling_back",
+            Self::FinalizingCommit => "install.lock.finalizing_commit",
+            Self::Installing => "install.lock.installing",
+            Self::Running => "install.lock.running",
+            Self::Deleting => "install.lock.deleting",
+            Self::NeedsRepair => "install.lock.needs_repair",
+            Self::Busy => "install.lock.busy",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecoveryDiagnosticCode {
+    JournalCorrupted,
+    UnsupportedJournalVersion,
+    MissingProfileDirectory,
+    UnsafeFilesystemRedirect,
+    CorruptedLockfile,
+    LockfileRevisionMismatch,
+    CorruptedLockfileBackup,
+    MissingLockfileBackup,
+    CorruptedFileBackup,
+    MissingFileBackup,
+    ExternalFileModification,
+    TargetFileHashMismatch,
+    UnexpectedTargetFile,
+    AmbiguousCommitState,
+    OrphanInstallingState,
+    InsufficientDiskSpace,
+    StorageFailure,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecoveryOutcomeKind {
+    NoActionNeeded,
+    RolledBack,
+    RolledForward,
+    CleanedOrphanArtifacts,
+    NeedsRepair,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProfileRecoveryStatus {
+    CheckingIncomplete,
+    Recovering,
+    RollingBack,
+    FinalizingCommit,
+    Recovered,
+    NeedsRepair,
+}
+
+impl ProfileRecoveryStatus {
+    pub fn phase(self) -> InstallPhase {
+        match self {
+            Self::CheckingIncomplete => InstallPhase::CheckingRecovery,
+            Self::Recovering => InstallPhase::Recovering,
+            Self::RollingBack => InstallPhase::RollingBack,
+            Self::FinalizingCommit => InstallPhase::FinalizingCommit,
+            Self::Recovered => InstallPhase::Recovered,
+            Self::NeedsRepair => InstallPhase::NeedsRepair,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ProfileRecoveryView {
+    pub profile_id: ProfileId,
+    pub transaction_id: Option<InstallTransactionId>,
+    pub status: ProfileRecoveryStatus,
+    pub phase: InstallPhase,
+    pub profile_state: ProfileState,
+    pub commit_stage: Option<CommitStage>,
+    pub outcome: Option<RecoveryOutcomeKind>,
+    pub lock_reason: Option<ProfileLockReason>,
+    pub progress: InstallProgress,
+    pub diagnostics: Vec<RecoveryDiagnosticCode>,
+    pub failure: Option<InstallFailureDetail>,
+    pub updated_at: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct RecoveryActivitySummary {
+    pub checking_count: usize,
+    pub recovering_count: usize,
+    pub rolling_back_count: usize,
+    pub finalizing_commit_count: usize,
+    pub recovered_count: usize,
+    pub needs_repair_count: usize,
+}
+
+impl RecoveryActivitySummary {
+    pub fn from_views(views: &[ProfileRecoveryView]) -> Self {
+        let mut summary = Self::default();
+        for view in views {
+            match view.status {
+                ProfileRecoveryStatus::CheckingIncomplete => summary.checking_count += 1,
+                ProfileRecoveryStatus::Recovering => summary.recovering_count += 1,
+                ProfileRecoveryStatus::RollingBack => summary.rolling_back_count += 1,
+                ProfileRecoveryStatus::FinalizingCommit => summary.finalizing_commit_count += 1,
+                ProfileRecoveryStatus::Recovered => summary.recovered_count += 1,
+                ProfileRecoveryStatus::NeedsRepair => summary.needs_repair_count += 1,
+            }
+        }
+        summary
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct RecoveryActivitySnapshot {
+    pub checking_startup: bool,
+    pub summary: RecoveryActivitySummary,
+    pub profiles: Vec<ProfileRecoveryView>,
+    pub updated_at: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct RecoveryChangedEvent {
+    pub schema_version: u32,
+    pub sequence: u64,
+    pub timestamp: u64,
+    pub entity_id: ProfileId,
+    pub profile: ProfileRecoveryView,
+    pub summary: RecoveryActivitySummary,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -862,5 +1044,74 @@ mod tests {
                 "expected archive entry {bad} to be rejected"
             );
         }
+    }
+
+    #[test]
+    fn recovery_dto_and_state_machine_cover_all_recovery_phases() {
+        assert!(
+            InstallTransactionState::Preparing
+                .can_transition_to(InstallTransactionState::RollingBack)
+        );
+        assert!(
+            InstallTransactionState::Downloading
+                .can_transition_to(InstallTransactionState::NeedsRepair)
+        );
+        assert!(
+            InstallTransactionState::NeedsRepair
+                .can_transition_to(InstallTransactionState::Committing)
+        );
+        assert!(
+            InstallTransactionState::NeedsRepair
+                .can_transition_to(InstallTransactionState::RollingBack)
+        );
+        assert!(
+            !InstallTransactionState::NeedsRepair
+                .can_transition_to(InstallTransactionState::Completed)
+        );
+
+        let pid = ProfileId::generate();
+        let views = vec![
+            ProfileRecoveryView {
+                profile_id: pid,
+                transaction_id: None,
+                status: ProfileRecoveryStatus::CheckingIncomplete,
+                phase: ProfileRecoveryStatus::CheckingIncomplete.phase(),
+                profile_state: ProfileState::Installing,
+                commit_stage: None,
+                outcome: None,
+                lock_reason: Some(ProfileLockReason::CheckingRecovery),
+                progress: InstallProgress::indeterminate(
+                    InstallPhase::CheckingRecovery,
+                    0,
+                    1,
+                    0,
+                    None,
+                ),
+                diagnostics: Vec::new(),
+                failure: None,
+                updated_at: "2026-12-10T00:00:00Z".into(),
+            },
+            ProfileRecoveryView {
+                profile_id: ProfileId::generate(),
+                transaction_id: None,
+                status: ProfileRecoveryStatus::NeedsRepair,
+                phase: ProfileRecoveryStatus::NeedsRepair.phase(),
+                profile_state: ProfileState::NeedsRepair,
+                commit_stage: Some(CommitStage::FsApplied),
+                outcome: Some(RecoveryOutcomeKind::NeedsRepair),
+                lock_reason: Some(ProfileLockReason::NeedsRepair),
+                progress: InstallProgress::indeterminate(InstallPhase::NeedsRepair, 0, 1, 0, None),
+                diagnostics: vec![RecoveryDiagnosticCode::CorruptedFileBackup],
+                failure: None,
+                updated_at: "2026-12-10T00:00:00Z".into(),
+            },
+        ];
+        let summary = RecoveryActivitySummary::from_views(&views);
+        assert_eq!(summary.checking_count, 1);
+        assert_eq!(summary.needs_repair_count, 1);
+        assert_eq!(
+            ProfileLockReason::FinalizingCommit.message_key(),
+            "install.lock.finalizing_commit"
+        );
     }
 }

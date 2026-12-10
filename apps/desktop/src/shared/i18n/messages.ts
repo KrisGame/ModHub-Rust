@@ -312,6 +312,27 @@ export const en = {
   previewCoveragePartial: "Partial",
   previewCoverageUnavailable: "Unavailable",
   previewDependents: "Affected dependents",
+  "install.recovery.checking_incomplete": "Checking incomplete installations…",
+  "install.recovery.recovering": "Recovering installation state…",
+  "install.recovery.rolling_back": "Rolling back incomplete installation…",
+  "install.recovery.finalizing_commit": "Finalizing committed installation…",
+  "install.recovery.recovered": "Installation state recovered",
+  "install.recovery.needs_repair": "Profile requires repair",
+  "install.lock.checking_recovery":
+    "Profile is locked while checking incomplete installations.",
+  "install.lock.recovering":
+    "Profile is locked while crash recovery is running.",
+  "install.lock.rolling_back":
+    "Profile is locked while rolling back incomplete changes.",
+  "install.lock.finalizing_commit":
+    "Profile is locked while finalizing committed installation.",
+  "install.lock.installing":
+    "Profile is locked while installation is in progress.",
+  "install.lock.running": "Profile is locked while the game is running.",
+  "install.lock.deleting": "Profile is locked while deletion is in progress.",
+  "install.lock.needs_repair":
+    "Profile requires repair before new modifications or launch.",
+  "install.lock.busy": "Profile is temporarily busy with another operation.",
   "error.ui_failure": "Could not display this content.",
 } as const;
 
@@ -633,5 +654,25 @@ export const ru = {
   previewCoveragePartial: "Частичное",
   previewCoverageUnavailable: "Недоступно",
   previewDependents: "Затронутые зависимые",
+  "install.recovery.checking_incomplete": "Проверка незавершённых установок…",
+  "install.recovery.recovering": "Восстановление состояния установки…",
+  "install.recovery.rolling_back": "Откат незавершённой установки…",
+  "install.recovery.finalizing_commit": "Завершение фиксации установки…",
+  "install.recovery.recovered": "Состояние установки восстановлено",
+  "install.recovery.needs_repair": "Профилю требуется ремонт",
+  "install.lock.checking_recovery":
+    "Профиль заблокирован на время проверки незавершённых установок.",
+  "install.lock.recovering":
+    "Профиль заблокирован до завершения аварийного восстановления.",
+  "install.lock.rolling_back":
+    "Профиль заблокирован на время отката незавершённых изменений.",
+  "install.lock.finalizing_commit":
+    "Профиль заблокирован на время завершения фиксации установки.",
+  "install.lock.installing": "Профиль заблокирован на время установки.",
+  "install.lock.running": "Профиль заблокирован во время запуска игры.",
+  "install.lock.deleting": "Профиль заблокирован на время удаления.",
+  "install.lock.needs_repair":
+    "Профиль требует ремонта перед изменениями и запуском.",
+  "install.lock.busy": "Профиль занят другой операцией.",
   "error.ui_failure": "Не удалось отобразить содержимое.",
 } satisfies Record<TranslationKey, string>;

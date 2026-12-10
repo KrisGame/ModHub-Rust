@@ -1,10 +1,10 @@
 use serde::Deserialize;
-use tauri::State;
 use tauri::ipc::{InvokeBody, Request};
+use tauri::{AppHandle, Manager, Runtime, State};
 use uuid::Uuid;
 
 use crate::{
-    StorageState,
+    InstallEngineState, StorageState,
     catalog::Catalog,
     error::AppError,
     preview::{
@@ -44,7 +44,8 @@ fn parse<T: serde::de::DeserializeOwned>(
 }
 
 #[tauri::command]
-pub(crate) async fn preview_installation(
+pub(crate) async fn preview_installation<R: Runtime>(
+    app: AppHandle<R>,
     preview: State<'_, PreviewService>,
     catalog: State<'_, Catalog>,
     storage: State<'_, StorageState>,
@@ -52,6 +53,12 @@ pub(crate) async fn preview_installation(
     request: Request<'_>,
 ) -> Result<InstallPlanDto, AppError> {
     let args: PreviewArgs = parse(request, "preview_installation")?;
+    if let Some(profile_id) = args.request.profile_id
+        && let Some(engine_state) = app.try_state::<InstallEngineState>()
+        && let Some(engine) = engine_state.inner()
+    {
+        engine.recover_profile(profile_id).await?;
+    }
     let providers = catalog.preview_providers();
     let memberships = catalog.preview_memberships();
     let storage = storage.inner().as_ref().ok().cloned();

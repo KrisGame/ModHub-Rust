@@ -269,6 +269,7 @@ impl<'a> ProfileService<'a> {
         if current.state.is_busy() {
             return Err(AppError::new(ErrorCode::ProfileLocked, OP));
         }
+        ensure_no_active_install_tx(&mut tx, id, true, OP).await?;
         if !current.state.allows_metadata_update() {
             return Err(AppError::new(ErrorCode::ProfileInvalidState, OP));
         }
@@ -358,6 +359,7 @@ impl<'a> ProfileService<'a> {
         if current.state.is_busy() && !current.state.can_transition_to(target) {
             return Err(AppError::new(ErrorCode::ProfileLocked, op));
         }
+        ensure_no_active_install_tx(&mut tx, id, true, op).await?;
         if !current.state.can_transition_to(target) {
             return Err(AppError::new(ErrorCode::ProfileInvalidState, op));
         }
@@ -477,6 +479,17 @@ impl<'a> ProfileService<'a> {
         if !source.state.allows_clone() {
             return Err(AppError::new(ErrorCode::ProfileLocked, OP));
         }
+        {
+            let mut tx = self
+                .pool
+                .begin_with("BEGIN IMMEDIATE")
+                .await
+                .map_err(|_| AppError::new(ErrorCode::ProfileStorageFailed, OP))?;
+            ensure_no_active_install_tx(&mut tx, source_id, true, OP).await?;
+            tx.commit()
+                .await
+                .map_err(|_| AppError::new(ErrorCode::ProfileStorageFailed, OP))?;
+        }
 
         let new_id = ProfileId::generate();
         let new_revision = Uuid::new_v4();
@@ -579,6 +592,7 @@ impl<'a> ProfileService<'a> {
             if !current.state.allows_delete() {
                 return Err(AppError::new(ErrorCode::ProfileLocked, OP));
             }
+            ensure_no_active_install_tx(&mut tx, id, false, OP).await?;
             if current.revision != expected_revision {
                 return Err(AppError::new(ErrorCode::ProfileRevisionMismatch, OP));
             }
@@ -701,6 +715,33 @@ impl<'a> ProfileService<'a> {
 
         Profile::try_from(row)
     }
+}
+
+async fn ensure_no_active_install_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    profile_id: ProfileId,
+    block_needs_repair: bool,
+    op: &'static str,
+) -> Result<(), AppError> {
+    let states: Vec<String> = sqlx::query_scalar(
+        "SELECT state FROM install_transactions \
+         WHERE profile_id = ? \
+           AND state NOT IN ('completed', 'rolled_back', 'cancelled', 'failed')",
+    )
+    .bind(profile_id.as_hyphenated())
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|_| AppError::new(ErrorCode::ProfileStorageFailed, op))?;
+    for state in states {
+        if state == "needs_repair" {
+            if block_needs_repair {
+                return Err(AppError::new(ErrorCode::ProfileNeedsRepair, op));
+            }
+        } else {
+            return Err(AppError::new(ErrorCode::ProfileLocked, op));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

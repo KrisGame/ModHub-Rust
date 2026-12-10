@@ -3,12 +3,12 @@ use modhub::profiles::{
     ProfileRevisionInput, ProfileState, UpdateProfileInput,
 };
 use serde::Deserialize;
-use tauri::State;
 use tauri::ipc::{InvokeBody, Request};
+use tauri::{AppHandle, Manager, Runtime, State};
 use uuid::Uuid;
 
-use crate::StorageState;
 use crate::error::AppError;
+use crate::{InstallEngineState, StorageState};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -76,11 +76,17 @@ pub(crate) async fn list_profiles(
 }
 
 #[tauri::command]
-pub(crate) async fn get_profile(
+pub(crate) async fn get_profile<R: Runtime>(
+    app: AppHandle<R>,
     state: State<'_, StorageState>,
     request: Request<'_>,
 ) -> Result<Profile, AppError> {
     let args: GetArgs = parse(request, "get_profile")?;
+    if let Some(engine_state) = app.try_state::<InstallEngineState>()
+        && let Some(engine) = engine_state.inner()
+    {
+        let _ = engine.recover_profile(args.id).await;
+    }
     let storage = state.inner().as_ref().map_err(Clone::clone)?;
     storage.profiles().get(args.id).await
 }
