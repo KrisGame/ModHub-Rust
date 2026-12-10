@@ -10,6 +10,7 @@ use modhub::profiles::ProfileLockRegistry;
 
 pub(crate) mod downloads;
 pub(crate) mod drafts;
+pub(crate) mod install;
 pub(crate) mod profile_snapshot;
 pub(crate) mod profiles;
 pub(crate) mod settings;
@@ -80,6 +81,10 @@ impl Storage {
         &self.paths
     }
 
+    pub(crate) fn profile_locks(&self) -> &ProfileLockRegistry {
+        &self.profile_locks
+    }
+
     #[cfg(test)]
     pub(crate) fn pool_for_test(&self) -> &SqlitePool {
         &self.pool
@@ -99,6 +104,10 @@ impl Storage {
 
     pub(crate) fn drafts(&self) -> drafts::DraftService<'_> {
         drafts::DraftService::new(&self.pool, &self.paths, &self.profile_locks)
+    }
+
+    pub(crate) fn install(&self) -> install::InstallJournalStore {
+        install::InstallJournalStore::new(self.pool.clone())
     }
 
     pub(crate) fn profile_snapshots(&self) -> profile_snapshot::ProfileSnapshotService<'_> {

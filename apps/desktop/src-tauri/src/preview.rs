@@ -31,7 +31,8 @@ use modhub::{
                 RejectedConfirmation, RelationshipChoice, RemovalRequest, RemoveReason,
                 ReplaceReason, ReverseDependencyCoverage, ReverseDependencyImpact,
                 SnapshotFingerprint, SnapshotIntegrity, StaleReason, VersionOrder,
-                VersionOrderUncertainty, compute_freshness_snapshot_with_state_digest,
+                VersionOrderUncertainty, build_context_state_digest,
+                compute_freshness_snapshot_with_state_digest,
             },
         },
     },
@@ -46,7 +47,6 @@ use modhub::{
     },
 };
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -376,34 +376,6 @@ fn profile_loader_to_provider_loader(loader: ProfileLoader) -> Loader {
         ProfileLoader::NeoForge => Loader::NeoForge,
         ProfileLoader::Quilt => Loader::Quilt,
     }
-}
-
-fn build_context_state_digest(
-    snapshot_fingerprint: Option<&str>,
-    datapack_world: Option<&str>,
-) -> Option<String> {
-    if snapshot_fingerprint.is_none() && datapack_world.is_none() {
-        return None;
-    }
-    let mut hasher = Sha256::new();
-    hasher.update(b"modhub.preview_context.v1\0");
-    match snapshot_fingerprint {
-        Some(fp) => {
-            hasher.update([1u8]);
-            hasher.update((fp.len() as u64).to_le_bytes());
-            hasher.update(fp.as_bytes());
-        }
-        None => hasher.update([0u8]),
-    }
-    match datapack_world {
-        Some(world) => {
-            hasher.update([1u8]);
-            hasher.update((world.len() as u64).to_le_bytes());
-            hasher.update(world.as_bytes());
-        }
-        None => hasher.update([0u8]),
-    }
-    Some(hex::encode(hasher.finalize()))
 }
 
 #[allow(clippy::type_complexity)]

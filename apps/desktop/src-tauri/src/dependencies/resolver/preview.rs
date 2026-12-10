@@ -10,7 +10,8 @@ pub use super::freshness::{
     ActionConfirmation, ActionFingerprint, ConfirmationReason, ConfirmationRejection,
     ConfirmationRequirement, ConfirmationToken, FreshnessCheck, FreshnessSnapshot,
     RejectedConfirmation, SnapshotFingerprint, SnapshotIntegrity, StaleReason,
-    compute_freshness_snapshot, compute_freshness_snapshot_with_state_digest,
+    build_context_state_digest, compute_freshness_snapshot,
+    compute_freshness_snapshot_with_state_digest,
 };
 pub use super::policy::{ChannelPolicy, InstallationPolicy, ManualReason, RelationshipChoice};
 pub use super::reconcile::{

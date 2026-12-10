@@ -2,6 +2,7 @@ pub mod dependencies;
 pub mod downloads;
 pub mod drafts;
 pub mod error;
+pub mod install;
 pub mod jobs;
 pub mod lockfile;
 pub mod matching;

@@ -214,6 +214,14 @@ export const en = {
     "This action is not allowed in the download's current state.",
   "error.download_storage_failed":
     "Could not save or read download queue state safely.",
+  "error.plan_stale":
+    "The installation plan is outdated or requires confirmation before execution.",
+  "error.install_conflict":
+    "Installation conflicts with a protected or existing file.",
+  "error.install_storage_failed":
+    "Could not apply or record installation files safely.",
+  "error.profile_needs_repair":
+    "Profile requires repair before further installations can proceed.",
   "error.invalid_draft_response":
     "The backend returned build draft details in an unexpected format.",
   "error.invalid_profile_response":
@@ -527,6 +535,14 @@ export const ru = {
     "Действие недоступно для текущего состояния загрузки.",
   "error.download_storage_failed":
     "Не удалось безопасно прочитать или сохранить состояние очереди загрузок.",
+  "error.plan_stale":
+    "План установки устарел или требует подтверждения перед выполнением.",
+  "error.install_conflict":
+    "Установка конфликтует с защищённым или уже существующим файлом.",
+  "error.install_storage_failed":
+    "Не удалось безопасно применить или зафиксировать файлы установки.",
+  "error.profile_needs_repair":
+    "Профиль требует восстановления перед следующими установками.",
   "error.invalid_draft_response":
     "Ядро вернуло данные черновика в неожиданном формате.",
   "error.invalid_profile_response":

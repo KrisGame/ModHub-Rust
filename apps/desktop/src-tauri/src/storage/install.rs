@@ -1,0 +1,1248 @@
+//! Durable SQLite persistence for the transactional installation journal
+//! (`0006_install_transactions.sql`) and coordinated profile commit/recovery
+//! boundary. Short `BEGIN IMMEDIATE` transactions only; no network or heavy
+//! filesystem I/O inside transactions.
+
+use modhub::{
+    dependencies::resolver::preview::{InstalledOrigin, PinMode},
+    downloads::{DownloadId, IntegrityLevel},
+    error::{AppError, ErrorCode},
+    install::{
+        CommitStage, INSTALL_JOURNAL_SCHEMA_VERSION, InstallBlockedReason, InstallOpAction,
+        InstallOpState, InstallTransactionId, InstallTransactionState,
+    },
+    jobs::JobId,
+    lockfile::LockfileProvenance,
+    profiles::{ProfileId, ProfileState},
+    providers::{ContentKind, FileId, ProjectId, VersionId},
+};
+use sqlx::{FromRow, SqlitePool};
+use uuid::Uuid;
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, FromRow)]
+struct TransactionRow {
+    id: String,
+    schema_version: i64,
+    profile_id: String,
+    job_id: Option<String>,
+    source_revision: String,
+    target_revision: String,
+    source_profile_state: String,
+    plan_revision: String,
+    plan_fingerprint: String,
+    datapack_world: Option<String>,
+    state: String,
+    commit_stage: String,
+    lockfile_committed: i64,
+    sqlite_committed: i64,
+    lockfile_had_previous: i64,
+    lockfile_backup_rel_path: Option<String>,
+    lockfile_backup_sha256: Option<String>,
+    error_code: Option<String>,
+    error_message_key: Option<String>,
+    blocked_reason_json: Option<String>,
+    created_at: String,
+    updated_at: String,
+    completed_at: Option<String>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug)]
+pub(crate) struct InstallTransactionRecord {
+    pub(crate) id: InstallTransactionId,
+    pub(crate) schema_version: u32,
+    pub(crate) profile_id: ProfileId,
+    pub(crate) job_id: Option<JobId>,
+    pub(crate) source_revision: Uuid,
+    pub(crate) target_revision: Uuid,
+    pub(crate) source_profile_state: ProfileState,
+    pub(crate) plan_revision: Uuid,
+    pub(crate) plan_fingerprint: String,
+    pub(crate) datapack_world: Option<String>,
+    pub(crate) state: InstallTransactionState,
+    pub(crate) commit_stage: CommitStage,
+    pub(crate) lockfile_committed: bool,
+    pub(crate) sqlite_committed: bool,
+    pub(crate) lockfile_had_previous: bool,
+    pub(crate) lockfile_backup_rel_path: Option<String>,
+    pub(crate) lockfile_backup_sha256: Option<String>,
+    pub(crate) error_code: Option<ErrorCode>,
+    pub(crate) error_message_key: Option<String>,
+    pub(crate) blocked_reason: Option<InstallBlockedReason>,
+    pub(crate) created_at: String,
+    pub(crate) updated_at: String,
+    pub(crate) completed_at: Option<String>,
+}
+
+impl TryFrom<TransactionRow> for InstallTransactionRecord {
+    type Error = AppError;
+
+    fn try_from(row: TransactionRow) -> Result<Self, Self::Error> {
+        let storage_err = || AppError::new(ErrorCode::InstallStorageFailed, "install_journal_read");
+        let schema_version = u32::try_from(row.schema_version).map_err(|_| storage_err())?;
+        if schema_version != INSTALL_JOURNAL_SCHEMA_VERSION {
+            return Err(storage_err());
+        }
+        let id = InstallTransactionId::parse_str(&row.id).map_err(|_| storage_err())?;
+        let profile_id = ProfileId::parse_str(&row.profile_id).map_err(|_| storage_err())?;
+        let job_id = row
+            .job_id
+            .as_deref()
+            .map(Uuid::parse_str)
+            .transpose()
+            .map_err(|_| storage_err())?;
+        let source_revision = Uuid::parse_str(&row.source_revision).map_err(|_| storage_err())?;
+        let target_revision = Uuid::parse_str(&row.target_revision).map_err(|_| storage_err())?;
+        let source_profile_state = ProfileState::parse_db(&row.source_profile_state)?;
+        let plan_revision = Uuid::parse_str(&row.plan_revision).map_err(|_| storage_err())?;
+        let state = InstallTransactionState::parse_db(&row.state)?;
+        let commit_stage = CommitStage::parse_db(&row.commit_stage)?;
+        let error_code = row
+            .error_code
+            .as_deref()
+            .map(|c| parse_error_code(c).ok_or_else(storage_err))
+            .transpose()?;
+        let blocked_reason = row
+            .blocked_reason_json
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()
+            .map_err(|_| storage_err())?;
+
+        Ok(Self {
+            id,
+            schema_version,
+            profile_id,
+            job_id,
+            source_revision,
+            target_revision,
+            source_profile_state,
+            plan_revision,
+            plan_fingerprint: row.plan_fingerprint,
+            datapack_world: row.datapack_world,
+            state,
+            commit_stage,
+            lockfile_committed: row.lockfile_committed != 0,
+            sqlite_committed: row.sqlite_committed != 0,
+            lockfile_had_previous: row.lockfile_had_previous != 0,
+            lockfile_backup_rel_path: row.lockfile_backup_rel_path,
+            lockfile_backup_sha256: row.lockfile_backup_sha256,
+            error_code,
+            error_message_key: row.error_message_key,
+            blocked_reason,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+            completed_at: row.completed_at,
+        })
+    }
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, FromRow)]
+struct OpRow {
+    tx_id: String,
+    op_index: i64,
+    action_kind: String,
+    op_state: String,
+    content_kind: String,
+    target_project_json: Option<String>,
+    target_version_json: Option<String>,
+    target_file_id_json: Option<String>,
+    target_version_number: Option<String>,
+    target_provenance_json: Option<String>,
+    installed_entry_id: Option<String>,
+    installed_origin: Option<String>,
+    installed_pin: Option<String>,
+    explicit: i64,
+    source_rel_path: Option<String>,
+    target_rel_path: Option<String>,
+    staged_rel_path: Option<String>,
+    backup_rel_path: Option<String>,
+    download_id: Option<String>,
+    expected_size: Option<i64>,
+    expected_sha256: Option<String>,
+    expected_sha1: Option<String>,
+    expected_sha512: Option<String>,
+    actual_size: Option<i64>,
+    actual_sha256: Option<String>,
+    actual_sha1: Option<String>,
+    actual_sha512: Option<String>,
+    integrity_level: Option<String>,
+    backup_size: Option<i64>,
+    backup_sha256: Option<String>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug)]
+pub(crate) struct InstallOpRecord {
+    pub(crate) tx_id: InstallTransactionId,
+    pub(crate) op_index: usize,
+    pub(crate) action_kind: InstallOpAction,
+    pub(crate) op_state: InstallOpState,
+    pub(crate) content_kind: ContentKind,
+    pub(crate) target_project: Option<ProjectId>,
+    pub(crate) target_version: Option<VersionId>,
+    pub(crate) target_file_id: Option<FileId>,
+    pub(crate) target_version_number: Option<String>,
+    pub(crate) target_provenance: Option<LockfileProvenance>,
+    pub(crate) installed_entry_id: Option<String>,
+    pub(crate) installed_origin: Option<InstalledOrigin>,
+    pub(crate) installed_pin: Option<PinMode>,
+    pub(crate) explicit: bool,
+    pub(crate) source_rel_path: Option<String>,
+    pub(crate) target_rel_path: Option<String>,
+    pub(crate) staged_rel_path: Option<String>,
+    pub(crate) backup_rel_path: Option<String>,
+    pub(crate) download_id: Option<DownloadId>,
+    pub(crate) expected_size: Option<u64>,
+    pub(crate) expected_sha256: Option<String>,
+    pub(crate) expected_sha1: Option<String>,
+    pub(crate) expected_sha512: Option<String>,
+    pub(crate) actual_size: Option<u64>,
+    pub(crate) actual_sha256: Option<String>,
+    pub(crate) actual_sha1: Option<String>,
+    pub(crate) actual_sha512: Option<String>,
+    pub(crate) integrity_level: Option<IntegrityLevel>,
+    pub(crate) backup_size: Option<u64>,
+    pub(crate) backup_sha256: Option<String>,
+}
+
+impl TryFrom<OpRow> for InstallOpRecord {
+    type Error = AppError;
+
+    fn try_from(row: OpRow) -> Result<Self, Self::Error> {
+        let storage_err = || AppError::new(ErrorCode::InstallStorageFailed, "install_journal_read");
+        let tx_id = InstallTransactionId::parse_str(&row.tx_id).map_err(|_| storage_err())?;
+        let op_index = usize::try_from(row.op_index).map_err(|_| storage_err())?;
+        let action_kind = InstallOpAction::parse_db(&row.action_kind)?;
+        let op_state = InstallOpState::parse_db(&row.op_state)?;
+        let content_kind = parse_content_kind(&row.content_kind);
+        let target_project = row
+            .target_project_json
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()
+            .map_err(|_| storage_err())?;
+        let target_version = row
+            .target_version_json
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()
+            .map_err(|_| storage_err())?;
+        let target_file_id = row
+            .target_file_id_json
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()
+            .map_err(|_| storage_err())?;
+        let target_provenance = row
+            .target_provenance_json
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()
+            .map_err(|_| storage_err())?;
+        let installed_origin = row
+            .installed_origin
+            .as_deref()
+            .map(|v| match v {
+                "managed" => Ok(InstalledOrigin::Managed),
+                "manual" => Ok(InstalledOrigin::Manual),
+                "unknown" => Ok(InstalledOrigin::Unknown),
+                _ => Err(storage_err()),
+            })
+            .transpose()?;
+        let installed_pin = row
+            .installed_pin
+            .as_deref()
+            .map(|v| match v {
+                "none" => Ok(PinMode::None),
+                "version" => Ok(PinMode::Version),
+                "file" => Ok(PinMode::File),
+                _ => Err(storage_err()),
+            })
+            .transpose()?;
+        let download_id = row
+            .download_id
+            .as_deref()
+            .map(DownloadId::parse_str)
+            .transpose()
+            .map_err(|_| storage_err())?;
+        let expected_size = row
+            .expected_size
+            .map(u64::try_from)
+            .transpose()
+            .map_err(|_| storage_err())?;
+        let actual_size = row
+            .actual_size
+            .map(u64::try_from)
+            .transpose()
+            .map_err(|_| storage_err())?;
+        let backup_size = row
+            .backup_size
+            .map(u64::try_from)
+            .transpose()
+            .map_err(|_| storage_err())?;
+        let integrity_level = row
+            .integrity_level
+            .as_deref()
+            .map(IntegrityLevel::parse_db)
+            .transpose()?;
+
+        Ok(Self {
+            tx_id,
+            op_index,
+            action_kind,
+            op_state,
+            content_kind,
+            target_project,
+            target_version,
+            target_file_id,
+            target_version_number: row.target_version_number,
+            target_provenance,
+            installed_entry_id: row.installed_entry_id,
+            installed_origin,
+            installed_pin,
+            explicit: row.explicit != 0,
+            source_rel_path: row.source_rel_path,
+            target_rel_path: row.target_rel_path,
+            staged_rel_path: row.staged_rel_path,
+            backup_rel_path: row.backup_rel_path,
+            download_id,
+            expected_size,
+            expected_sha256: row.expected_sha256,
+            expected_sha1: row.expected_sha1,
+            expected_sha512: row.expected_sha512,
+            actual_size,
+            actual_sha256: row.actual_sha256,
+            actual_sha1: row.actual_sha1,
+            actual_sha512: row.actual_sha512,
+            integrity_level,
+            backup_size,
+            backup_sha256: row.backup_sha256,
+        })
+    }
+}
+
+pub(crate) struct NewInstallOp {
+    pub(crate) op_index: usize,
+    pub(crate) action_kind: InstallOpAction,
+    pub(crate) content_kind: ContentKind,
+    pub(crate) target_project: Option<ProjectId>,
+    pub(crate) target_version: Option<VersionId>,
+    pub(crate) target_file_id: Option<FileId>,
+    pub(crate) target_version_number: Option<String>,
+    pub(crate) target_provenance: Option<LockfileProvenance>,
+    pub(crate) installed_entry_id: Option<String>,
+    pub(crate) installed_origin: Option<InstalledOrigin>,
+    pub(crate) installed_pin: Option<PinMode>,
+    pub(crate) explicit: bool,
+    pub(crate) source_rel_path: Option<String>,
+    pub(crate) target_rel_path: Option<String>,
+    pub(crate) expected_size: Option<u64>,
+    pub(crate) expected_sha256: Option<String>,
+    pub(crate) expected_sha1: Option<String>,
+    pub(crate) expected_sha512: Option<String>,
+}
+
+pub(crate) struct OpArtifactReady<'a> {
+    pub(crate) download_id: Option<DownloadId>,
+    pub(crate) actual_size: u64,
+    pub(crate) actual_sha256: &'a str,
+    pub(crate) actual_sha1: &'a str,
+    pub(crate) actual_sha512: &'a str,
+    pub(crate) integrity_level: IntegrityLevel,
+}
+
+pub(crate) struct NewInstallTransaction {
+    pub(crate) id: InstallTransactionId,
+    pub(crate) profile_id: ProfileId,
+    pub(crate) job_id: Option<JobId>,
+    pub(crate) source_revision: Uuid,
+    pub(crate) target_revision: Uuid,
+    pub(crate) source_profile_state: ProfileState,
+    pub(crate) plan_revision: Uuid,
+    pub(crate) plan_fingerprint: String,
+    pub(crate) datapack_world: Option<String>,
+    pub(crate) ops: Vec<NewInstallOp>,
+}
+
+const SELECT_TX_BY_ID: &str = "\
+    SELECT id, schema_version, profile_id, job_id, source_revision, target_revision, \
+    source_profile_state, plan_revision, plan_fingerprint, datapack_world, state, \
+    commit_stage, lockfile_committed, sqlite_committed, lockfile_had_previous, \
+    lockfile_backup_rel_path, lockfile_backup_sha256, error_code, error_message_key, \
+    blocked_reason_json, created_at, updated_at, completed_at \
+    FROM install_transactions WHERE id = ?";
+
+const SELECT_OPS_BY_TX: &str = "\
+    SELECT tx_id, op_index, action_kind, op_state, content_kind, target_project_json, \
+    target_version_json, target_file_id_json, target_version_number, target_provenance_json, \
+    installed_entry_id, installed_origin, installed_pin, explicit, source_rel_path, \
+    target_rel_path, staged_rel_path, backup_rel_path, download_id, expected_size, \
+    expected_sha256, expected_sha1, expected_sha512, actual_size, actual_sha256, \
+    actual_sha1, actual_sha512, integrity_level, backup_size, backup_sha256 \
+    FROM install_transaction_ops WHERE tx_id = ? ORDER BY op_index ASC";
+
+#[derive(Clone)]
+pub(crate) struct InstallJournalStore {
+    pool: SqlitePool,
+}
+
+#[allow(dead_code)]
+impl InstallJournalStore {
+    pub(crate) fn new(pool: SqlitePool) -> Self {
+        Self { pool }
+    }
+
+    pub(crate) async fn create_transaction(
+        &self,
+        new_tx: &NewInstallTransaction,
+    ) -> Result<InstallTransactionRecord, AppError> {
+        const OP: &str = "install_journal_create";
+        let storage_err = || AppError::new(ErrorCode::InstallStorageFailed, OP);
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|_| storage_err())?;
+
+        sqlx::query(
+            "INSERT INTO install_transactions ( \
+                id, schema_version, profile_id, job_id, source_revision, target_revision, \
+                source_profile_state, plan_revision, plan_fingerprint, datapack_world, \
+                state, commit_stage \
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'preparing', 'not_started')",
+        )
+        .bind(new_tx.id.as_hyphenated())
+        .bind(i64::from(INSTALL_JOURNAL_SCHEMA_VERSION))
+        .bind(new_tx.profile_id.as_hyphenated())
+        .bind(new_tx.job_id.map(|id| id.hyphenated().to_string()))
+        .bind(new_tx.source_revision.hyphenated().to_string())
+        .bind(new_tx.target_revision.hyphenated().to_string())
+        .bind(new_tx.source_profile_state.as_str())
+        .bind(new_tx.plan_revision.hyphenated().to_string())
+        .bind(&new_tx.plan_fingerprint)
+        .bind(&new_tx.datapack_world)
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| storage_err())?;
+
+        for op in &new_tx.ops {
+            let target_project_json = op
+                .target_project
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()
+                .map_err(|_| storage_err())?;
+            let target_version_json = op
+                .target_version
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()
+                .map_err(|_| storage_err())?;
+            let target_file_id_json = op
+                .target_file_id
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()
+                .map_err(|_| storage_err())?;
+            let target_provenance_json = op
+                .target_provenance
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()
+                .map_err(|_| storage_err())?;
+            let op_index_i64 = i64::try_from(op.op_index).map_err(|_| storage_err())?;
+            let expected_size = op
+                .expected_size
+                .map(i64::try_from)
+                .transpose()
+                .map_err(|_| storage_err())?;
+
+            sqlx::query(
+                "INSERT INTO install_transaction_ops ( \
+                    tx_id, op_index, action_kind, op_state, content_kind, \
+                    target_project_json, target_version_json, target_file_id_json, \
+                    target_version_number, target_provenance_json, installed_entry_id, \
+                    installed_origin, installed_pin, explicit, source_rel_path, target_rel_path, \
+                    expected_size, expected_sha256, expected_sha1, expected_sha512 \
+                 ) VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(new_tx.id.as_hyphenated())
+            .bind(op_index_i64)
+            .bind(op.action_kind.as_str())
+            .bind(content_kind_str(&op.content_kind))
+            .bind(target_project_json)
+            .bind(target_version_json)
+            .bind(target_file_id_json)
+            .bind(&op.target_version_number)
+            .bind(target_provenance_json)
+            .bind(&op.installed_entry_id)
+            .bind(op.installed_origin.map(origin_str))
+            .bind(op.installed_pin.map(pin_str))
+            .bind(i64::from(op.explicit))
+            .bind(&op.source_rel_path)
+            .bind(&op.target_rel_path)
+            .bind(expected_size)
+            .bind(&op.expected_sha256)
+            .bind(&op.expected_sha1)
+            .bind(&op.expected_sha512)
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| storage_err())?;
+        }
+
+        let row: TransactionRow = sqlx::query_as(SELECT_TX_BY_ID)
+            .bind(new_tx.id.as_hyphenated())
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|_| storage_err())?;
+
+        tx.commit().await.map_err(|_| storage_err())?;
+        InstallTransactionRecord::try_from(row)
+    }
+
+    pub(crate) async fn get_transaction(
+        &self,
+        id: InstallTransactionId,
+    ) -> Result<InstallTransactionRecord, AppError> {
+        let row: Option<TransactionRow> = sqlx::query_as(SELECT_TX_BY_ID)
+            .bind(id.as_hyphenated())
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|_| AppError::new(ErrorCode::InstallStorageFailed, "install_journal_read"))?;
+        let row = row.ok_or_else(|| {
+            AppError::new(ErrorCode::InstallStorageFailed, "install_journal_read")
+        })?;
+        InstallTransactionRecord::try_from(row)
+    }
+
+    pub(crate) async fn list_ops(
+        &self,
+        tx_id: InstallTransactionId,
+    ) -> Result<Vec<InstallOpRecord>, AppError> {
+        let rows: Vec<OpRow> = sqlx::query_as(SELECT_OPS_BY_TX)
+            .bind(tx_id.as_hyphenated())
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|_| AppError::new(ErrorCode::InstallStorageFailed, "install_journal_read"))?;
+        rows.into_iter().map(InstallOpRecord::try_from).collect()
+    }
+
+    /// Recovery contract for MH-E07-05: lists all non-terminal or `needs_repair`
+    /// transactions that require startup or profile-open reconciliation.
+    pub(crate) async fn list_incomplete_transactions(
+        &self,
+    ) -> Result<Vec<InstallTransactionRecord>, AppError> {
+        let rows: Vec<TransactionRow> = sqlx::query_as(
+            "SELECT id, schema_version, profile_id, job_id, source_revision, target_revision, \
+             source_profile_state, plan_revision, plan_fingerprint, datapack_world, state, \
+             commit_stage, lockfile_committed, sqlite_committed, lockfile_had_previous, \
+             lockfile_backup_rel_path, lockfile_backup_sha256, error_code, error_message_key, \
+             blocked_reason_json, created_at, updated_at, completed_at \
+             FROM install_transactions \
+             WHERE state NOT IN ('completed', 'rolled_back', 'cancelled', 'failed') \
+             ORDER BY updated_at DESC",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|_| AppError::new(ErrorCode::InstallStorageFailed, "install_journal_read"))?;
+        rows.into_iter()
+            .map(InstallTransactionRecord::try_from)
+            .collect()
+    }
+
+    pub(crate) async fn transition_transaction_state(
+        &self,
+        id: InstallTransactionId,
+        next: InstallTransactionState,
+    ) -> Result<InstallTransactionRecord, AppError> {
+        const OP: &str = "install_journal_transition";
+        let storage_err = || AppError::new(ErrorCode::InstallStorageFailed, OP);
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|_| storage_err())?;
+
+        let row: TransactionRow = sqlx::query_as(SELECT_TX_BY_ID)
+            .bind(id.as_hyphenated())
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|_| storage_err())?;
+        let current = InstallTransactionRecord::try_from(row)?;
+        if !current.state.can_transition_to(next) {
+            return Err(AppError::new(ErrorCode::InstallStorageFailed, OP));
+        }
+
+        if next.is_terminal() {
+            sqlx::query(
+                "UPDATE install_transactions \
+                 SET state = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), \
+                     completed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') \
+                 WHERE id = ?",
+            )
+            .bind(next.as_str())
+            .bind(id.as_hyphenated())
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| storage_err())?;
+        } else {
+            sqlx::query(
+                "UPDATE install_transactions \
+                 SET state = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') \
+                 WHERE id = ?",
+            )
+            .bind(next.as_str())
+            .bind(id.as_hyphenated())
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| storage_err())?;
+        }
+
+        let updated: TransactionRow = sqlx::query_as(SELECT_TX_BY_ID)
+            .bind(id.as_hyphenated())
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|_| storage_err())?;
+        tx.commit().await.map_err(|_| storage_err())?;
+        InstallTransactionRecord::try_from(updated)
+    }
+
+    pub(crate) async fn mark_profile_installing(
+        &self,
+        tx_id: InstallTransactionId,
+        profile_id: ProfileId,
+        expected_revision: Uuid,
+        expected_state: ProfileState,
+    ) -> Result<(), AppError> {
+        const OP: &str = "install_mark_profile_installing";
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|_| AppError::new(ErrorCode::InstallStorageFailed, OP))?;
+
+        if !expected_state.can_transition_to(ProfileState::Installing) {
+            return Err(AppError::new(ErrorCode::ProfileInvalidState, OP));
+        }
+        let res = sqlx::query(
+            "UPDATE profiles \
+             SET state = 'installing', updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') \
+             WHERE id = ? AND state = ? AND revision = ?",
+        )
+        .bind(profile_id.as_hyphenated())
+        .bind(expected_state.as_str())
+        .bind(expected_revision.hyphenated().to_string())
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| AppError::new(ErrorCode::ProfileStorageFailed, OP))?;
+
+        if res.rows_affected() != 1 {
+            return Err(AppError::new(ErrorCode::ProfileRevisionMismatch, OP));
+        }
+
+        let current: TransactionRow = sqlx::query_as(SELECT_TX_BY_ID)
+            .bind(tx_id.as_hyphenated())
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|_| AppError::new(ErrorCode::InstallStorageFailed, OP))?;
+        let current = InstallTransactionRecord::try_from(current)?;
+        if !current
+            .state
+            .can_transition_to(InstallTransactionState::BackingUp)
+        {
+            return Err(AppError::new(ErrorCode::InstallStorageFailed, OP));
+        }
+
+        sqlx::query(
+            "UPDATE install_transactions \
+             SET state = 'backing_up', updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') \
+             WHERE id = ?",
+        )
+        .bind(tx_id.as_hyphenated())
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| AppError::new(ErrorCode::InstallStorageFailed, OP))?;
+
+        tx.commit()
+            .await
+            .map_err(|_| AppError::new(ErrorCode::InstallStorageFailed, OP))?;
+        Ok(())
+    }
+
+    pub(crate) async fn record_op_artifact_ready(
+        &self,
+        tx_id: InstallTransactionId,
+        op_index: usize,
+        artifact: OpArtifactReady<'_>,
+    ) -> Result<(), AppError> {
+        const OP: &str = "install_journal_op_artifact";
+        let storage_err = || AppError::new(ErrorCode::InstallStorageFailed, OP);
+        let op_index_i64 = i64::try_from(op_index).map_err(|_| storage_err())?;
+        let actual_size_i64 = i64::try_from(artifact.actual_size).map_err(|_| storage_err())?;
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|_| storage_err())?;
+        let state_str: String = sqlx::query_scalar(
+            "SELECT op_state FROM install_transaction_ops WHERE tx_id = ? AND op_index = ?",
+        )
+        .bind(tx_id.as_hyphenated())
+        .bind(op_index_i64)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|_| storage_err())?;
+        let current = InstallOpState::parse_db(&state_str)?;
+        if !current.can_transition_to(InstallOpState::ArtifactReady) {
+            return Err(storage_err());
+        }
+        sqlx::query(
+            "UPDATE install_transaction_ops \
+             SET op_state = 'artifact_ready', download_id = ?, actual_size = ?, \
+                 actual_sha256 = ?, actual_sha1 = ?, actual_sha512 = ?, integrity_level = ? \
+             WHERE tx_id = ? AND op_index = ?",
+        )
+        .bind(artifact.download_id.map(|d| d.as_hyphenated()))
+        .bind(actual_size_i64)
+        .bind(artifact.actual_sha256)
+        .bind(artifact.actual_sha1)
+        .bind(artifact.actual_sha512)
+        .bind(artifact.integrity_level.as_str())
+        .bind(tx_id.as_hyphenated())
+        .bind(op_index_i64)
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| storage_err())?;
+        tx.commit().await.map_err(|_| storage_err())?;
+        Ok(())
+    }
+
+    pub(crate) async fn record_op_backed_up(
+        &self,
+        tx_id: InstallTransactionId,
+        op_index: usize,
+        backup_rel_path: &str,
+        backup_size: u64,
+        backup_sha256: &str,
+    ) -> Result<(), AppError> {
+        const OP: &str = "install_journal_op_backup";
+        let storage_err = || AppError::new(ErrorCode::InstallStorageFailed, OP);
+        let op_index_i64 = i64::try_from(op_index).map_err(|_| storage_err())?;
+        let backup_size_i64 = i64::try_from(backup_size).map_err(|_| storage_err())?;
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|_| storage_err())?;
+        let state_str: String = sqlx::query_scalar(
+            "SELECT op_state FROM install_transaction_ops WHERE tx_id = ? AND op_index = ?",
+        )
+        .bind(tx_id.as_hyphenated())
+        .bind(op_index_i64)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|_| storage_err())?;
+        let current = InstallOpState::parse_db(&state_str)?;
+        if !current.can_transition_to(InstallOpState::BackedUp) {
+            return Err(storage_err());
+        }
+        sqlx::query(
+            "UPDATE install_transaction_ops \
+             SET op_state = 'backed_up', backup_rel_path = ?, backup_size = ?, backup_sha256 = ? \
+             WHERE tx_id = ? AND op_index = ?",
+        )
+        .bind(backup_rel_path)
+        .bind(backup_size_i64)
+        .bind(backup_sha256)
+        .bind(tx_id.as_hyphenated())
+        .bind(op_index_i64)
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| storage_err())?;
+        tx.commit().await.map_err(|_| storage_err())?;
+        Ok(())
+    }
+
+    pub(crate) async fn record_op_staged(
+        &self,
+        tx_id: InstallTransactionId,
+        op_index: usize,
+        staged_rel_path: &str,
+    ) -> Result<(), AppError> {
+        const OP: &str = "install_journal_op_stage";
+        let storage_err = || AppError::new(ErrorCode::InstallStorageFailed, OP);
+        let op_index_i64 = i64::try_from(op_index).map_err(|_| storage_err())?;
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|_| storage_err())?;
+        let state_str: String = sqlx::query_scalar(
+            "SELECT op_state FROM install_transaction_ops WHERE tx_id = ? AND op_index = ?",
+        )
+        .bind(tx_id.as_hyphenated())
+        .bind(op_index_i64)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|_| storage_err())?;
+        let current = InstallOpState::parse_db(&state_str)?;
+        if !current.can_transition_to(InstallOpState::Staged) {
+            return Err(storage_err());
+        }
+        sqlx::query(
+            "UPDATE install_transaction_ops SET op_state = 'staged', staged_rel_path = ? \
+             WHERE tx_id = ? AND op_index = ?",
+        )
+        .bind(staged_rel_path)
+        .bind(tx_id.as_hyphenated())
+        .bind(op_index_i64)
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| storage_err())?;
+        tx.commit().await.map_err(|_| storage_err())?;
+        Ok(())
+    }
+
+    pub(crate) async fn record_op_state(
+        &self,
+        tx_id: InstallTransactionId,
+        op_index: usize,
+        next: InstallOpState,
+    ) -> Result<(), AppError> {
+        const OP: &str = "install_journal_op_state";
+        let storage_err = || AppError::new(ErrorCode::InstallStorageFailed, OP);
+        let op_index_i64 = i64::try_from(op_index).map_err(|_| storage_err())?;
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|_| storage_err())?;
+        let state_str: String = sqlx::query_scalar(
+            "SELECT op_state FROM install_transaction_ops WHERE tx_id = ? AND op_index = ?",
+        )
+        .bind(tx_id.as_hyphenated())
+        .bind(op_index_i64)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|_| storage_err())?;
+        let current = InstallOpState::parse_db(&state_str)?;
+        if !current.can_transition_to(next) {
+            return Err(storage_err());
+        }
+        sqlx::query(
+            "UPDATE install_transaction_ops SET op_state = ? WHERE tx_id = ? AND op_index = ?",
+        )
+        .bind(next.as_str())
+        .bind(tx_id.as_hyphenated())
+        .bind(op_index_i64)
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| storage_err())?;
+        tx.commit().await.map_err(|_| storage_err())?;
+        Ok(())
+    }
+
+    pub(crate) async fn record_lockfile_backup(
+        &self,
+        tx_id: InstallTransactionId,
+        had_previous: bool,
+        backup_rel_path: Option<&str>,
+        backup_sha256: Option<&str>,
+    ) -> Result<(), AppError> {
+        const OP: &str = "install_journal_lockfile_backup";
+        let storage_err = || AppError::new(ErrorCode::InstallStorageFailed, OP);
+        sqlx::query(
+            "UPDATE install_transactions \
+             SET lockfile_had_previous = ?, lockfile_backup_rel_path = ?, \
+                 lockfile_backup_sha256 = ?, \
+                 updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') \
+             WHERE id = ?",
+        )
+        .bind(i64::from(had_previous))
+        .bind(backup_rel_path)
+        .bind(backup_sha256)
+        .bind(tx_id.as_hyphenated())
+        .execute(&self.pool)
+        .await
+        .map_err(|_| storage_err())?;
+        Ok(())
+    }
+
+    pub(crate) async fn record_commit_stage(
+        &self,
+        tx_id: InstallTransactionId,
+        next_stage: CommitStage,
+    ) -> Result<(), AppError> {
+        const OP: &str = "install_journal_commit_stage";
+        let storage_err = || AppError::new(ErrorCode::InstallStorageFailed, OP);
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|_| storage_err())?;
+        let row: TransactionRow = sqlx::query_as(SELECT_TX_BY_ID)
+            .bind(tx_id.as_hyphenated())
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|_| storage_err())?;
+        let current = InstallTransactionRecord::try_from(row)?;
+        if !current.commit_stage.can_transition_to(next_stage) {
+            return Err(storage_err());
+        }
+        let lockfile_committed = i64::from(
+            current.lockfile_committed
+                || matches!(
+                    next_stage,
+                    CommitStage::LockfileCommitted
+                        | CommitStage::SqliteCommitted
+                        | CommitStage::Finalized
+                ),
+        );
+        let sqlite_committed = i64::from(
+            current.sqlite_committed
+                || matches!(
+                    next_stage,
+                    CommitStage::SqliteCommitted | CommitStage::Finalized
+                ),
+        );
+        sqlx::query(
+            "UPDATE install_transactions \
+             SET commit_stage = ?, lockfile_committed = ?, sqlite_committed = ?, \
+                 updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') \
+             WHERE id = ?",
+        )
+        .bind(next_stage.as_str())
+        .bind(lockfile_committed)
+        .bind(sqlite_committed)
+        .bind(tx_id.as_hyphenated())
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| storage_err())?;
+        tx.commit().await.map_err(|_| storage_err())?;
+        Ok(())
+    }
+
+    /// Atomically commits `profiles` (`state = 'ready'`, `revision = target_revision`)
+    /// and marks the journal `sqlite_committed`.
+    pub(crate) async fn commit_profile_and_journal(
+        &self,
+        tx_id: InstallTransactionId,
+        profile_id: ProfileId,
+        source_revision: Uuid,
+        target_revision: Uuid,
+    ) -> Result<(), AppError> {
+        const OP: &str = "install_commit_sqlite";
+        let storage_err = || AppError::new(ErrorCode::InstallStorageFailed, OP);
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|_| storage_err())?;
+
+        let row: TransactionRow = sqlx::query_as(SELECT_TX_BY_ID)
+            .bind(tx_id.as_hyphenated())
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|_| storage_err())?;
+        let current = InstallTransactionRecord::try_from(row)?;
+        if current.state != InstallTransactionState::Committing
+            || current.commit_stage != CommitStage::LockfileCommitted
+        {
+            return Err(storage_err());
+        }
+
+        let profile_res = sqlx::query(
+            "UPDATE profiles \
+             SET state = 'ready', revision = ?, \
+                 updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') \
+             WHERE id = ? AND state = 'installing' AND revision = ?",
+        )
+        .bind(target_revision.hyphenated().to_string())
+        .bind(profile_id.as_hyphenated())
+        .bind(source_revision.hyphenated().to_string())
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| storage_err())?;
+
+        if profile_res.rows_affected() != 1 {
+            return Err(AppError::new(ErrorCode::ProfileRevisionMismatch, OP));
+        }
+
+        sqlx::query(
+            "UPDATE install_transactions \
+             SET commit_stage = 'sqlite_committed', sqlite_committed = 1, \
+                 updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') \
+             WHERE id = ?",
+        )
+        .bind(tx_id.as_hyphenated())
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| storage_err())?;
+
+        tx.commit().await.map_err(|_| storage_err())?;
+        Ok(())
+    }
+
+    pub(crate) async fn finalize_completed(
+        &self,
+        tx_id: InstallTransactionId,
+    ) -> Result<InstallTransactionRecord, AppError> {
+        const OP: &str = "install_finalize";
+        let storage_err = || AppError::new(ErrorCode::InstallStorageFailed, OP);
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|_| storage_err())?;
+        let row: TransactionRow = sqlx::query_as(SELECT_TX_BY_ID)
+            .bind(tx_id.as_hyphenated())
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|_| storage_err())?;
+        let current = InstallTransactionRecord::try_from(row)?;
+        if !current
+            .state
+            .can_transition_to(InstallTransactionState::Completed)
+            || !current
+                .commit_stage
+                .can_transition_to(CommitStage::Finalized)
+        {
+            return Err(storage_err());
+        }
+        sqlx::query(
+            "UPDATE install_transactions \
+             SET state = 'completed', commit_stage = 'finalized', \
+                 updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), \
+                 completed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') \
+             WHERE id = ?",
+        )
+        .bind(tx_id.as_hyphenated())
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| storage_err())?;
+        let updated: TransactionRow = sqlx::query_as(SELECT_TX_BY_ID)
+            .bind(tx_id.as_hyphenated())
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|_| storage_err())?;
+        tx.commit().await.map_err(|_| storage_err())?;
+        InstallTransactionRecord::try_from(updated)
+    }
+
+    pub(crate) async fn finalize_rollback_and_restore_profile(
+        &self,
+        tx_id: InstallTransactionId,
+        profile_id: ProfileId,
+        source_revision: Uuid,
+        source_state: ProfileState,
+        terminal_tx_state: InstallTransactionState,
+        error: Option<(ErrorCode, Option<&InstallBlockedReason>)>,
+    ) -> Result<InstallTransactionRecord, AppError> {
+        const OP: &str = "install_rollback_finalize";
+        let storage_err = || AppError::new(ErrorCode::InstallStorageFailed, OP);
+        if !matches!(
+            terminal_tx_state,
+            InstallTransactionState::RolledBack
+                | InstallTransactionState::Cancelled
+                | InstallTransactionState::Failed
+        ) {
+            return Err(storage_err());
+        }
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|_| storage_err())?;
+
+        let row: TransactionRow = sqlx::query_as(SELECT_TX_BY_ID)
+            .bind(tx_id.as_hyphenated())
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|_| storage_err())?;
+        let current = InstallTransactionRecord::try_from(row)?;
+        if !current.state.can_transition_to(terminal_tx_state) {
+            return Err(storage_err());
+        }
+
+        // Restore profile from `installing` back to its pre-transaction state if it was marked `installing`.
+        let profile_state_now: Option<String> =
+            sqlx::query_scalar("SELECT state FROM profiles WHERE id = ?")
+                .bind(profile_id.as_hyphenated())
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(|_| storage_err())?;
+        if profile_state_now.as_deref() == Some("installing") {
+            sqlx::query(
+                "UPDATE profiles \
+                 SET state = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') \
+                 WHERE id = ? AND state = 'installing' AND revision = ?",
+            )
+            .bind(source_state.as_str())
+            .bind(profile_id.as_hyphenated())
+            .bind(source_revision.hyphenated().to_string())
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| storage_err())?;
+        }
+
+        let blocked_json = error
+            .as_ref()
+            .and_then(|(_, b)| b.as_ref())
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|_| storage_err())?;
+        sqlx::query(
+            "UPDATE install_transactions \
+             SET state = ?, error_code = ?, error_message_key = ?, blocked_reason_json = ?, \
+                 updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), \
+                 completed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') \
+             WHERE id = ?",
+        )
+        .bind(terminal_tx_state.as_str())
+        .bind(error.as_ref().map(|(c, _)| c.label()))
+        .bind(error.as_ref().map(|(c, _)| c.message_key()))
+        .bind(blocked_json)
+        .bind(tx_id.as_hyphenated())
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| storage_err())?;
+
+        let updated: TransactionRow = sqlx::query_as(SELECT_TX_BY_ID)
+            .bind(tx_id.as_hyphenated())
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|_| storage_err())?;
+        tx.commit().await.map_err(|_| storage_err())?;
+        InstallTransactionRecord::try_from(updated)
+    }
+
+    pub(crate) async fn mark_needs_repair(
+        &self,
+        tx_id: InstallTransactionId,
+        profile_id: ProfileId,
+        error_code: ErrorCode,
+        blocked_reason: Option<&InstallBlockedReason>,
+    ) -> Result<InstallTransactionRecord, AppError> {
+        const OP: &str = "install_mark_needs_repair";
+        let storage_err = || AppError::new(ErrorCode::InstallStorageFailed, OP);
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|_| storage_err())?;
+
+        sqlx::query(
+            "UPDATE profiles \
+             SET state = 'needs_repair', updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') \
+             WHERE id = ?",
+        )
+        .bind(profile_id.as_hyphenated())
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| storage_err())?;
+
+        let blocked_json = blocked_reason
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|_| storage_err())?;
+        sqlx::query(
+            "UPDATE install_transactions \
+             SET state = 'needs_repair', error_code = ?, error_message_key = ?, \
+                 blocked_reason_json = ?, \
+                 updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), \
+                 completed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') \
+             WHERE id = ?",
+        )
+        .bind(error_code.label())
+        .bind(error_code.message_key())
+        .bind(blocked_json)
+        .bind(tx_id.as_hyphenated())
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| storage_err())?;
+
+        let updated: TransactionRow = sqlx::query_as(SELECT_TX_BY_ID)
+            .bind(tx_id.as_hyphenated())
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|_| storage_err())?;
+        tx.commit().await.map_err(|_| storage_err())?;
+        InstallTransactionRecord::try_from(updated)
+    }
+}
+
+#[allow(dead_code)]
+fn content_kind_str(kind: &ContentKind) -> &str {
+    match kind {
+        ContentKind::Mod => "mod",
+        ContentKind::ResourcePack => "resource_pack",
+        ContentKind::ShaderPack => "shader_pack",
+        ContentKind::DataPack => "data_pack",
+        ContentKind::World => "world",
+        ContentKind::Modpack => "modpack",
+        ContentKind::Other(other) => other.as_str(),
+    }
+}
+
+#[allow(dead_code)]
+fn parse_content_kind(raw: &str) -> ContentKind {
+    match raw {
+        "mod" => ContentKind::Mod,
+        "resource_pack" => ContentKind::ResourcePack,
+        "shader_pack" => ContentKind::ShaderPack,
+        "data_pack" => ContentKind::DataPack,
+        "world" => ContentKind::World,
+        "modpack" => ContentKind::Modpack,
+        other => ContentKind::Other(other.to_owned()),
+    }
+}
+
+fn origin_str(origin: InstalledOrigin) -> &'static str {
+    match origin {
+        InstalledOrigin::Managed => "managed",
+        InstalledOrigin::Manual => "manual",
+        InstalledOrigin::Unknown => "unknown",
+    }
+}
+
+fn pin_str(pin: PinMode) -> &'static str {
+    match pin {
+        PinMode::None => "none",
+        PinMode::Version => "version",
+        PinMode::File => "file",
+    }
+}
+
+#[allow(dead_code)]
+fn parse_error_code(label: &str) -> Option<ErrorCode> {
+    match label {
+        "INVALID_REQUEST" => Some(ErrorCode::InvalidRequest),
+        "PATH_INVALID" => Some(ErrorCode::PathInvalid),
+        "STORAGE_UNAVAILABLE" => Some(ErrorCode::StorageUnavailable),
+        "PROFILE_NOT_FOUND" => Some(ErrorCode::ProfileNotFound),
+        "PROFILE_LOCKED" => Some(ErrorCode::ProfileLocked),
+        "PROFILE_REVISION_MISMATCH" => Some(ErrorCode::ProfileRevisionMismatch),
+        "PROFILE_INVALID_STATE" => Some(ErrorCode::ProfileInvalidState),
+        "PROFILE_STORAGE_FAILED" => Some(ErrorCode::ProfileStorageFailed),
+        "FILE_RESTRICTED" => Some(ErrorCode::FileRestricted),
+        "HASH_MISMATCH" => Some(ErrorCode::HashMismatch),
+        "DISK_FULL" => Some(ErrorCode::DiskFull),
+        "UNSAFE_ARCHIVE" => Some(ErrorCode::UnsafeArchive),
+        "LOCAL_LIMIT_EXCEEDED" => Some(ErrorCode::LocalLimitExceeded),
+        "LOCAL_READ_FAILED" => Some(ErrorCode::LocalReadFailed),
+        "PROVIDER_CANCELLED" => Some(ErrorCode::ProviderCancelled),
+        "PLAN_STALE" => Some(ErrorCode::PlanStale),
+        "INSTALL_CONFLICT" => Some(ErrorCode::InstallConflict),
+        "INSTALL_STORAGE_FAILED" => Some(ErrorCode::InstallStorageFailed),
+        "PROFILE_NEEDS_REPAIR" => Some(ErrorCode::ProfileNeedsRepair),
+        "JOB_INTERRUPTED" => Some(ErrorCode::JobInterrupted),
+        "DOWNLOAD_NOT_FOUND" => Some(ErrorCode::DownloadNotFound),
+        "DOWNLOAD_CAPACITY" => Some(ErrorCode::DownloadCapacity),
+        "DOWNLOAD_INVALID_STATE" => Some(ErrorCode::DownloadInvalidState),
+        "DOWNLOAD_STORAGE_FAILED" => Some(ErrorCode::DownloadStorageFailed),
+        _ => None,
+    }
+}

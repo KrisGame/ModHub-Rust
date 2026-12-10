@@ -129,6 +129,8 @@ struct RuntimeState {
     runner_job_id: Option<JobId>,
     items: HashMap<DownloadId, ItemControl>,
     waiters: HashMap<DownloadId, HashMap<WaiterId, watch::Sender<WaiterSignal>>>,
+    pinned_waiters: HashMap<DownloadId, HashSet<WaiterId>>,
+    pin_pending_commit: HashSet<DownloadId>,
 }
 
 #[allow(dead_code)]
@@ -373,6 +375,21 @@ impl DownloadManager {
         &self,
         request: DownloadRequest,
     ) -> Result<EnqueueOutcome, AppError> {
+        self.enqueue_internal(request, false).await
+    }
+
+    pub(crate) async fn enqueue_pinned(
+        &self,
+        request: DownloadRequest,
+    ) -> Result<EnqueueOutcome, AppError> {
+        self.enqueue_internal(request, true).await
+    }
+
+    async fn enqueue_internal(
+        &self,
+        request: DownloadRequest,
+        pin_on_complete: bool,
+    ) -> Result<EnqueueOutcome, AppError> {
         if self.0.shutdown.is_cancelled() {
             return Err(AppError::new(ErrorCode::JobUnavailable, "enqueue_download"));
         }
@@ -385,13 +402,20 @@ impl DownloadManager {
                 existing = store
                     .transition_state(existing.id, DownloadState::Queued)
                     .await?;
-                let waiter_id = self.register_waiter(existing.id);
+                let waiter_id = self.register_waiter_with_pin(existing.id, pin_on_complete);
                 if let Err(err) = self.ensure_runner_started() {
                     self.remove_waiter(existing.id, waiter_id);
                     let _ = store
                         .transition_state(existing.id, DownloadState::Paused)
                         .await;
                     return Err(err);
+                }
+                if pin_on_complete
+                    && let Some(outcome) = self
+                        .reconcile_late_pin_after_register(&store, existing.id, waiter_id)
+                        .await?
+                {
+                    return Ok(outcome);
                 }
                 let item = self.emit_change(&existing, true).await;
                 return Ok(EnqueueOutcome {
@@ -401,7 +425,14 @@ impl DownloadManager {
                     cache_hit: false,
                 });
             }
-            let waiter_id = self.register_waiter(existing.id);
+            let waiter_id = self.register_waiter_with_pin(existing.id, pin_on_complete);
+            if pin_on_complete
+                && let Some(outcome) = self
+                    .reconcile_late_pin_after_register(&store, existing.id, waiter_id)
+                    .await?
+            {
+                return Ok(outcome);
+            }
             let item = self.build_view(&existing);
             return Ok(EnqueueOutcome {
                 item,
@@ -421,9 +452,15 @@ impl DownloadManager {
                 )
                 .await?
         {
+            if pin_on_complete {
+                store.set_cache_pin(&cache_entry.sha256, 1).await?;
+            }
             let recorded = store
                 .record_cache_hit_completed(&validated, &cache_entry)
                 .await?;
+            if recorded.is_none() && pin_on_complete {
+                let _ = store.set_cache_pin(&cache_entry.sha256, -1).await;
+            }
             drop(cache_lock);
             self.prune_cache_lock(&cache_entry.sha256);
             if let Some(record) = recorded {
@@ -440,11 +477,19 @@ impl DownloadManager {
         let (record, deduplicated) = store
             .enqueue_or_join(&validated, self.0.config.max_queue_items)
             .await?;
-        let waiter_id = self.register_waiter(record.id);
+        let waiter_id = self.register_waiter_with_pin(record.id, pin_on_complete);
         if !deduplicated && let Err(err) = self.ensure_runner_started() {
             self.remove_waiter(record.id, waiter_id);
             let _ = store.delete_unstarted_queued(record.id).await;
             return Err(err);
+        }
+        if pin_on_complete
+            && deduplicated
+            && let Some(outcome) = self
+                .reconcile_late_pin_after_register(&store, record.id, waiter_id)
+                .await?
+        {
+            return Ok(outcome);
         }
         let item = self.emit_change(&record, true).await;
         Ok(EnqueueOutcome {
@@ -453,6 +498,59 @@ impl DownloadManager {
             deduplicated,
             cache_hit: false,
         })
+    }
+
+    /// Reconciles the case where an active download transitioned to `Completed`
+    /// after SQLite lookup but before `register_waiter_with_pin` ran.
+    async fn reconcile_late_pin_after_register(
+        &self,
+        store: &DownloadStore,
+        id: DownloadId,
+        waiter_id: WaiterId,
+    ) -> Result<Option<EnqueueOutcome>, AppError> {
+        let latest = store.get(id).await?;
+        if latest.state != DownloadState::Completed {
+            return Ok(None);
+        }
+        // Wait briefly if `attempt_once` is currently inside its commit transaction.
+        while self
+            .0
+            .runtime
+            .lock()
+            .unwrap()
+            .pin_pending_commit
+            .contains(&id)
+        {
+            tokio::task::yield_now().await;
+        }
+        let still_unapplied = {
+            let mut runtime = self.0.runtime.lock().unwrap();
+            let mut had = false;
+            if let Some(pinned) = runtime.pinned_waiters.get_mut(&id) {
+                had = pinned.remove(&waiter_id);
+                if pinned.is_empty() {
+                    runtime.pinned_waiters.remove(&id);
+                }
+            }
+            if had && let Some(map) = runtime.waiters.get_mut(&id) {
+                map.remove(&waiter_id);
+                if map.is_empty() {
+                    runtime.waiters.remove(&id);
+                }
+            }
+            had
+        };
+        if still_unapplied && let Some(ref sha256) = latest.artifact_sha256 {
+            let _lock = self.acquire_cache_lock(sha256).await;
+            store.set_cache_pin(sha256, 1).await?;
+        }
+        let item = self.build_view(&latest);
+        Ok(Some(EnqueueOutcome {
+            item,
+            waiter_id: None,
+            deduplicated: true,
+            cache_hit: false,
+        }))
     }
 
     /// Waits for a specific download using an independent `WaiterId`.
@@ -484,7 +582,8 @@ impl DownloadManager {
         };
 
         loop {
-            match *receiver.borrow() {
+            let signal = *receiver.borrow();
+            match signal {
                 WaiterSignal::Finished => {
                     self.remove_waiter(id, waiter_id);
                     let record = store.get(id).await?;
@@ -508,7 +607,44 @@ impl DownloadManager {
     }
 
     pub(crate) fn cancel_waiter(&self, id: DownloadId, waiter_id: WaiterId) -> bool {
+        let (cancelled, _) = self.cancel_waiter_inner(id, waiter_id);
+        cancelled
+    }
+
+    /// Cancels a waiter registered via `enqueue_pinned` and safely removes any
+    /// pin that raced with completion so no `pin_count` leak occurs.
+    pub(crate) async fn cancel_pinned_waiter_and_unpin(&self, id: DownloadId, waiter_id: WaiterId) {
+        let (_, had_unapplied_pin) = self.cancel_waiter_inner(id, waiter_id);
+        if had_unapplied_pin {
+            return;
+        }
+        while self
+            .0
+            .runtime
+            .lock()
+            .unwrap()
+            .pin_pending_commit
+            .contains(&id)
+        {
+            tokio::task::yield_now().await;
+        }
+        if let Ok(latest) = self.0.storage.downloads().get(id).await
+            && latest.state == DownloadState::Completed
+            && let Some(ref sha256) = latest.artifact_sha256
+        {
+            let _ = self.set_cache_pin(sha256, -1).await;
+        }
+    }
+
+    fn cancel_waiter_inner(&self, id: DownloadId, waiter_id: WaiterId) -> (bool, bool) {
         let mut runtime = self.0.runtime.lock().unwrap();
+        let mut had_unapplied_pin = false;
+        if let Some(pinned) = runtime.pinned_waiters.get_mut(&id) {
+            had_unapplied_pin = pinned.remove(&waiter_id);
+            if pinned.is_empty() {
+                runtime.pinned_waiters.remove(&id);
+            }
+        }
         if let Some(map) = runtime.waiters.get_mut(&id)
             && let Some(tx) = map.remove(&waiter_id)
         {
@@ -516,9 +652,9 @@ impl DownloadManager {
             if map.is_empty() {
                 runtime.waiters.remove(&id);
             }
-            return true;
+            return (true, had_unapplied_pin);
         }
-        false
+        (false, had_unapplied_pin)
     }
 
     pub(crate) async fn get(&self, id: DownloadId) -> Result<DownloadItemView, AppError> {
@@ -631,7 +767,7 @@ impl DownloadManager {
         let store = self.0.storage.downloads();
         let previous = store.get(id).await?;
         let updated = store.retry_terminal(id).await?;
-        let waiter_id = self.register_waiter(id);
+        let waiter_id = self.register_waiter_with_pin(id, false);
         if let Err(err) = self.ensure_runner_started() {
             self.remove_waiter(id, waiter_id);
             let _ = store.restore_terminal_state(id, &previous).await;
@@ -1911,8 +2047,18 @@ impl DownloadManager {
             }
         };
 
+        let pin_delta = {
+            let mut runtime = self.0.runtime.lock().unwrap();
+            runtime.pin_pending_commit.insert(id);
+            runtime
+                .pinned_waiters
+                .remove(&id)
+                .map(|set| set.len())
+                .unwrap_or(0)
+        };
+
         let committed = match store
-            .commit_completed_and_upsert_cache(
+            .commit_completed_and_upsert_cache_with_pin(
                 id,
                 record.source,
                 verified.size_bytes,
@@ -1921,11 +2067,18 @@ impl DownloadManager {
                 &verified.sha512,
                 verified.integrity_level,
                 &rel_path,
+                pin_delta,
             )
             .await
         {
             Ok(rec) => rec,
             Err(_) => {
+                self.0
+                    .runtime
+                    .lock()
+                    .unwrap()
+                    .pin_pending_commit
+                    .remove(&id);
                 drop(cache_lock);
                 self.prune_cache_lock(&verified.sha256);
                 return AttemptOutcome::PermanentFailure {
@@ -1934,6 +2087,21 @@ impl DownloadManager {
                 };
             }
         };
+
+        let late_pin_delta = {
+            let mut runtime = self.0.runtime.lock().unwrap();
+            runtime.pin_pending_commit.remove(&id);
+            runtime
+                .pinned_waiters
+                .remove(&id)
+                .map(|set| set.len())
+                .unwrap_or(0)
+        };
+        if late_pin_delta > 0 {
+            let _ = store
+                .set_cache_pin(&verified.sha256, late_pin_delta as i64)
+                .await;
+        }
 
         drop(cache_lock);
         self.prune_cache_lock(&verified.sha256);
@@ -2053,16 +2221,29 @@ impl DownloadManager {
             .is_none_or(|last| last.elapsed() >= interval)
     }
 
-    fn register_waiter(&self, id: DownloadId) -> WaiterId {
+    fn register_waiter_with_pin(&self, id: DownloadId, pin_on_complete: bool) -> WaiterId {
         let waiter_id = WaiterId::generate();
         let (tx, _) = watch::channel(WaiterSignal::Pending);
         let mut runtime = self.0.runtime.lock().unwrap();
         runtime.waiters.entry(id).or_default().insert(waiter_id, tx);
+        if pin_on_complete {
+            runtime
+                .pinned_waiters
+                .entry(id)
+                .or_default()
+                .insert(waiter_id);
+        }
         waiter_id
     }
 
     fn remove_waiter(&self, id: DownloadId, waiter_id: WaiterId) {
         let mut runtime = self.0.runtime.lock().unwrap();
+        if let Some(pinned) = runtime.pinned_waiters.get_mut(&id) {
+            pinned.remove(&waiter_id);
+            if pinned.is_empty() {
+                runtime.pinned_waiters.remove(&id);
+            }
+        }
         if let Some(map) = runtime.waiters.get_mut(&id) {
             map.remove(&waiter_id);
             if map.is_empty() {
@@ -2073,6 +2254,7 @@ impl DownloadManager {
 
     fn notify_waiters_finished(&self, id: DownloadId) {
         let mut runtime = self.0.runtime.lock().unwrap();
+        runtime.pinned_waiters.remove(&id);
         if let Some(map) = runtime.waiters.remove(&id) {
             for (_, tx) in map {
                 let _ = tx.send(WaiterSignal::Finished);

@@ -6,6 +6,7 @@ mod catalog;
 mod catalog_ipc;
 mod downloads_manager;
 mod drafts_ipc;
+mod install_engine;
 mod jobs_ipc;
 mod preview;
 mod preview_ipc;

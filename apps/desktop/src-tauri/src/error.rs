@@ -43,6 +43,10 @@ pub enum ErrorCode {
     DownloadCapacity,
     DownloadInvalidState,
     DownloadStorageFailed,
+    PlanStale,
+    InstallConflict,
+    InstallStorageFailed,
+    ProfileNeedsRepair,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -96,6 +100,10 @@ impl ErrorCode {
             ErrorCode::DownloadCapacity => "error.download_capacity",
             ErrorCode::DownloadInvalidState => "error.download_invalid_state",
             ErrorCode::DownloadStorageFailed => "error.download_storage_failed",
+            ErrorCode::PlanStale => "error.plan_stale",
+            ErrorCode::InstallConflict => "error.install_conflict",
+            ErrorCode::InstallStorageFailed => "error.install_storage_failed",
+            ErrorCode::ProfileNeedsRepair => "error.profile_needs_repair",
         }
     }
 
@@ -137,6 +145,10 @@ impl ErrorCode {
             ErrorCode::DownloadCapacity => "DOWNLOAD_CAPACITY",
             ErrorCode::DownloadInvalidState => "DOWNLOAD_INVALID_STATE",
             ErrorCode::DownloadStorageFailed => "DOWNLOAD_STORAGE_FAILED",
+            ErrorCode::PlanStale => "PLAN_STALE",
+            ErrorCode::InstallConflict => "INSTALL_CONFLICT",
+            ErrorCode::InstallStorageFailed => "INSTALL_STORAGE_FAILED",
+            ErrorCode::ProfileNeedsRepair => "PROFILE_NEEDS_REPAIR",
         }
     }
 }

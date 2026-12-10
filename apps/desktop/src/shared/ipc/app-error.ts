@@ -120,6 +120,19 @@ const errorDetails = {
     message_key: "error.download_storage_failed",
     retryable: false,
   },
+  PLAN_STALE: { message_key: "error.plan_stale", retryable: false },
+  INSTALL_CONFLICT: {
+    message_key: "error.install_conflict",
+    retryable: false,
+  },
+  INSTALL_STORAGE_FAILED: {
+    message_key: "error.install_storage_failed",
+    retryable: false,
+  },
+  PROFILE_NEEDS_REPAIR: {
+    message_key: "error.profile_needs_repair",
+    retryable: false,
+  },
   INVALID_DRAFT_RESPONSE: {
     message_key: "error.invalid_draft_response",
     retryable: false,
@@ -209,7 +222,11 @@ export function parseNativeAppError(value: unknown): AppError | undefined {
       code === "DOWNLOAD_NOT_FOUND" ||
       code === "DOWNLOAD_CAPACITY" ||
       code === "DOWNLOAD_INVALID_STATE" ||
-      code === "DOWNLOAD_STORAGE_FAILED") &&
+      code === "DOWNLOAD_STORAGE_FAILED" ||
+      code === "PLAN_STALE" ||
+      code === "INSTALL_CONFLICT" ||
+      code === "INSTALL_STORAGE_FAILED" ||
+      code === "PROFILE_NEEDS_REPAIR") &&
     value.message_key === errorDetails[code].message_key &&
     value.retryable === errorDetails[code].retryable &&
     isRecord(value.params) &&

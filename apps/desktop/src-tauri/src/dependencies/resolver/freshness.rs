@@ -158,6 +158,34 @@ pub struct ConfirmationRequirement {
     pub reasons: Vec<ConfirmationReason>,
 }
 
+pub fn build_context_state_digest(
+    snapshot_fingerprint: Option<&str>,
+    datapack_world: Option<&str>,
+) -> Option<String> {
+    if snapshot_fingerprint.is_none() && datapack_world.is_none() {
+        return None;
+    }
+    let mut hasher = Sha256::new();
+    hasher.update(b"modhub.preview_context.v1\0");
+    match snapshot_fingerprint {
+        Some(fp) => {
+            hasher.update([1u8]);
+            hasher.update((fp.len() as u64).to_le_bytes());
+            hasher.update(fp.as_bytes());
+        }
+        None => hasher.update([0u8]),
+    }
+    match datapack_world {
+        Some(world) => {
+            hasher.update([1u8]);
+            hasher.update((world.len() as u64).to_le_bytes());
+            hasher.update(world.as_bytes());
+        }
+        None => hasher.update([0u8]),
+    }
+    Some(hex::encode(hasher.finalize()))
+}
+
 /// Compute the deterministic `FreshnessSnapshot` for a reconciliation preview
 /// or pre-execution freshness check without performing any I/O.
 pub fn compute_freshness_snapshot(

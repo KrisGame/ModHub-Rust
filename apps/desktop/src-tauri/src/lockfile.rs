@@ -112,6 +112,22 @@ impl LockfileProvenance {
             source_metadata: Default::default(),
         }
     }
+
+    pub fn from_provider_provenance(provenance: &Provenance) -> Self {
+        Self {
+            api_version: provenance
+                .api_version
+                .as_deref()
+                .filter(|api| safe_text(api, 1, MAX_API_VERSION_LEN))
+                .map(ToOwned::to_owned),
+            fetched_at_unix_ms: provenance.fetched_at_unix_ms,
+            official_url: provenance
+                .official_url
+                .as_deref()
+                .filter(|url| valid_https_url(url))
+                .map(ToOwned::to_owned),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

@@ -852,6 +852,33 @@ impl DownloadStore {
         integrity_level: IntegrityLevel,
         cache_rel_path: &str,
     ) -> Result<DownloadRecord, AppError> {
+        self.commit_completed_and_upsert_cache_with_pin(
+            id,
+            source,
+            size_bytes,
+            actual_sha256,
+            actual_sha1,
+            actual_sha512,
+            integrity_level,
+            cache_rel_path,
+            0,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn commit_completed_and_upsert_cache_with_pin(
+        &self,
+        id: DownloadId,
+        source: DownloadSource,
+        size_bytes: u64,
+        actual_sha256: &str,
+        actual_sha1: &str,
+        actual_sha512: &str,
+        integrity_level: IntegrityLevel,
+        cache_rel_path: &str,
+        pin_delta: usize,
+    ) -> Result<DownloadRecord, AppError> {
         let mut tx = self
             .pool
             .begin_with("BEGIN IMMEDIATE")
@@ -859,11 +886,13 @@ impl DownloadStore {
             .map_err(|_| AppError::new(ErrorCode::DownloadStorageFailed, "download_commit"))?;
         let size_i64 = i64::try_from(size_bytes)
             .map_err(|_| AppError::new(ErrorCode::DownloadStorageFailed, "download_commit"))?;
+        let pin_i64 = i64::try_from(pin_delta)
+            .map_err(|_| AppError::new(ErrorCode::DownloadStorageFailed, "download_commit"))?;
 
         sqlx::query(
             "INSERT INTO artifact_cache (
-                sha256, sha1, sha512, size_bytes, integrity_level, source, rel_path
-            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                sha256, sha1, sha512, size_bytes, integrity_level, source, rel_path, pin_count
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(sha256) DO UPDATE SET
                 sha1 = COALESCE(excluded.sha1, artifact_cache.sha1),
                 sha512 = COALESCE(excluded.sha512, artifact_cache.sha512),
@@ -875,6 +904,7 @@ impl DownloadStore {
                     ELSE 'local_fingerprint_only'
                 END,
                 rel_path = excluded.rel_path,
+                pin_count = artifact_cache.pin_count + excluded.pin_count,
                 last_accessed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
         )
         .bind(actual_sha256)
@@ -884,6 +914,7 @@ impl DownloadStore {
         .bind(integrity_level.as_str())
         .bind(source.as_str())
         .bind(cache_rel_path)
+        .bind(pin_i64)
         .execute(&mut *tx)
         .await
         .map_err(|_| AppError::new(ErrorCode::DownloadStorageFailed, "download_commit"))?;
