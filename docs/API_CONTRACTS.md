@@ -116,3 +116,20 @@ Rust возвращает `INVALID_REQUEST` и `error.invalid_request` для л
 | `verify_preview_freshness` | `{ request: VerifyFreshnessRequest }` | `{ fresh, current, reasons }` — проверка актуальности `FreshnessSnapshot` без I/O |
 
 `PreviewService` запускает расчёт через `JobManager`, отменяет предыдущий незавершённый расчёт при новом запросе и защищает активный слот по `run_id`. Сырые поля `source_metadata` провайдеров, внутренние токены и секреты исключены из ответа. Кнопка установки/создания профиля в UI отключена до реализации E07.
+
+## Профили
+
+Команды доступны только локальному WebView окна `main`. Все входящие аргументы используют `#[serde(deny_unknown_fields)]`, проверяют UUID v4 и границы полей; в ответе `Profile` передаётся относительный идентификатор каталога `profiles/<uuid>` без сырых путей хоста и без секретов (`account_ref` хранит только ссылку на аккаунт).
+
+| Команда | Payload | Результат |
+|---|---|---|
+| `list_profiles` | `{ include_archived?: boolean }` | Список профилей (исключая `deleting`), отсортированный по `updated_at DESC, id ASC` |
+| `get_profile` | `{ id }` | Полная карточка профиля `Profile` по UUID v4 |
+| `create_profile` | `{ profile: CreateProfileInput }` | Созданный профиль в состоянии `draft` с изолированным каталогом `profiles/<uuid>` |
+| `update_profile` | `{ profile: UpdateProfileInput }` | Обновлённый профиль с новой `revision` (поддерживает явный `null` для сброса nullable-полей; смена `game_version`/`loader` запрещена) |
+| `clone_profile` | `{ request: CloneProfileInput }` | Новый профиль в состоянии `draft` с копированием `saves`/`config`/`screenshots` только по явным флагам |
+| `archive_profile` | `{ request: { id, expected_revision } }` | Перевод профиля в `archived` с ротацией `revision` |
+| `restore_profile` | `{ request: { id, expected_revision } }` | Восстановление строго из `archived` в `draft` с ротацией `revision` |
+| `delete_profile` | `{ request: { id, expected_revision, confirm: true } }` | Безопасное удаление изолированного каталога профиля и записи БД |
+
+Ошибки профилей используют стабильные коды `PROFILE_NOT_FOUND`, `PROFILE_LOCKED` (`retryable: true`), `PROFILE_REVISION_MISMATCH`, `PROFILE_INVALID_STATE` и `PROFILE_STORAGE_FAILED`.

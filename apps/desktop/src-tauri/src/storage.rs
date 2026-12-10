@@ -6,13 +6,17 @@ use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
 
 use crate::app_paths::AppPaths;
 use crate::error::{AppError, ErrorCode};
+use modhub::profiles::ProfileLockRegistry;
 
+pub(crate) mod profiles;
 pub(crate) mod settings;
 
 static MIGRATIONS: Migrator = sqlx::migrate!("./migrations");
 
 pub(crate) struct Storage {
     pool: SqlitePool,
+    paths: AppPaths,
+    profile_locks: ProfileLockRegistry,
 }
 
 impl Storage {
@@ -24,10 +28,11 @@ impl Storage {
         paths: &AppPaths,
         migrations: &Migrator,
     ) -> Result<Self, AppError> {
-        let paths = paths.clone();
-        let database = tauri::async_runtime::spawn_blocking(move || paths.prepare_database())
-            .await
-            .map_err(|_| AppError::storage(ErrorCode::StorageUnavailable))??;
+        let prepare_paths = paths.clone();
+        let database =
+            tauri::async_runtime::spawn_blocking(move || prepare_paths.prepare_database())
+                .await
+                .map_err(|_| AppError::storage(ErrorCode::StorageUnavailable))??;
 
         let options = SqliteConnectOptions::new()
             .filename(database)
@@ -56,7 +61,11 @@ impl Storage {
             tracing::warn!("Matching cache cleanup could not be completed");
         }
 
-        Ok(Self { pool })
+        Ok(Self {
+            pool,
+            paths: paths.clone(),
+            profile_locks: ProfileLockRegistry::new(),
+        })
     }
 
     pub(crate) async fn close(&self) {
@@ -65,6 +74,10 @@ impl Storage {
 
     pub(crate) fn settings(&self) -> settings::SettingsService<'_> {
         settings::SettingsService::new(&self.pool)
+    }
+
+    pub(crate) fn profiles(&self) -> profiles::ProfileService<'_> {
+        profiles::ProfileService::new(&self.pool, &self.paths, &self.profile_locks)
     }
 }
 

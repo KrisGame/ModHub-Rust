@@ -30,6 +30,11 @@ pub enum ErrorCode {
     LocalReadFailed,
     UnsafeArchive,
     LocalLimitExceeded,
+    ProfileNotFound,
+    ProfileLocked,
+    ProfileRevisionMismatch,
+    ProfileInvalidState,
+    ProfileStorageFailed,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -93,6 +98,18 @@ impl AppError {
             ErrorCode::LocalReadFailed => ("LOCAL_READ_FAILED", "error.local_read_failed"),
             ErrorCode::UnsafeArchive => ("UNSAFE_ARCHIVE", "error.unsafe_archive"),
             ErrorCode::LocalLimitExceeded => ("LOCAL_LIMIT_EXCEEDED", "error.local_limit_exceeded"),
+            ErrorCode::ProfileNotFound => ("PROFILE_NOT_FOUND", "error.profile_not_found"),
+            ErrorCode::ProfileLocked => ("PROFILE_LOCKED", "error.profile_locked"),
+            ErrorCode::ProfileRevisionMismatch => (
+                "PROFILE_REVISION_MISMATCH",
+                "error.profile_revision_mismatch",
+            ),
+            ErrorCode::ProfileInvalidState => {
+                ("PROFILE_INVALID_STATE", "error.profile_invalid_state")
+            }
+            ErrorCode::ProfileStorageFailed => {
+                ("PROFILE_STORAGE_FAILED", "error.profile_storage_failed")
+            }
         };
         let correlation_id = format!(
             "ipc-{}",
@@ -106,7 +123,10 @@ impl AppError {
         );
         let retryable = matches!(
             code,
-            ErrorCode::SettingsReadFailed | ErrorCode::JobCapacity | ErrorCode::ProviderUnavailable
+            ErrorCode::SettingsReadFailed
+                | ErrorCode::JobCapacity
+                | ErrorCode::ProviderUnavailable
+                | ErrorCode::ProfileLocked
         );
         Self {
             code,

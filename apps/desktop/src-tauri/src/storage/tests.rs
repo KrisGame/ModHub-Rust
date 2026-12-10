@@ -77,11 +77,60 @@ fn fresh_migration_constraints_and_reopen() {
                 .fetch_all(&reopened.pool)
                 .await
                 .unwrap();
-        assert_eq!(migrations, [1, 2]);
+        assert_eq!(migrations, [1, 2, 3]);
         let mut connection = reopened.pool.acquire().await.unwrap();
         assert_setting(&mut connection).await;
         drop(connection);
         reopened.close().await;
+    });
+}
+
+#[test]
+fn upgrade_from_previous_schema_preserves_settings_and_adds_profiles() {
+    let (_root, paths) = fixture();
+    let legacy_dir = tempfile::tempdir().unwrap();
+    std::fs::copy(
+        concat!(env!("CARGO_MANIFEST_DIR"), "/migrations/0001_settings.sql"),
+        legacy_dir.path().join("0001_settings.sql"),
+    )
+    .unwrap();
+    std::fs::copy(
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/migrations/0002_matching_decisions.sql"
+        ),
+        legacy_dir.path().join("0002_matching_decisions.sql"),
+    )
+    .unwrap();
+
+    block_on(async {
+        let legacy = Migrator::new(legacy_dir.path()).await.unwrap();
+        let old_storage = Storage::open_with_migrations(&paths, &legacy)
+            .await
+            .unwrap();
+        put_setting(&old_storage.pool).await;
+        let old_versions: Vec<i64> =
+            sqlx::query_scalar("SELECT version FROM _sqlx_migrations WHERE success")
+                .fetch_all(&old_storage.pool)
+                .await
+                .unwrap();
+        assert_eq!(old_versions, [1, 2]);
+        old_storage.close().await;
+
+        let upgraded = Storage::open(&paths).await.unwrap();
+        let new_versions: Vec<i64> =
+            sqlx::query_scalar("SELECT version FROM _sqlx_migrations WHERE success")
+                .fetch_all(&upgraded.pool)
+                .await
+                .unwrap();
+        assert_eq!(new_versions, [1, 2, 3]);
+        let mut conn = upgraded.pool.acquire().await.unwrap();
+        assert_setting(&mut conn).await;
+        drop(conn);
+
+        let profiles = upgraded.profiles().list(true).await.unwrap();
+        assert!(profiles.is_empty());
+        upgraded.close().await;
     });
 }
 
@@ -97,7 +146,7 @@ fn concurrent_initializations_apply_migration_once() {
             .fetch_one(&second.pool)
             .await
             .unwrap();
-        assert_eq!(count, 2);
+        assert_eq!(count, 3);
         first.close().await;
         second.close().await;
     });
@@ -161,7 +210,7 @@ fn failing_upgrade_rolls_back_and_keeps_previous_database() {
             .fetch_all(&storage.pool)
             .await
             .unwrap();
-        assert_eq!(versions, [1, 2]);
+        assert_eq!(versions, [1, 2, 3]);
         let mut connection = storage.pool.acquire().await.unwrap();
         assert_setting(&mut connection).await;
         drop(connection);

@@ -193,6 +193,16 @@ export const en = {
   "error.local_read_failed": "Could not read the local file.",
   "error.unsafe_archive": "The archive contains disallowed entries.",
   "error.local_limit_exceeded": "Local content processing limit was exceeded.",
+  "error.profile_not_found": "Profile was not found.",
+  "error.profile_locked":
+    "Profile is currently busy or locked by another operation.",
+  "error.profile_revision_mismatch":
+    "Profile was modified concurrently. Refresh and try again.",
+  "error.profile_invalid_state":
+    "This action is not allowed in the profile's current state.",
+  "error.profile_storage_failed": "Could not save or read profile data safely.",
+  "error.invalid_profile_response":
+    "The backend returned profile details in an unexpected format.",
   "error.invalid_job_response":
     "The backend returned task details in an unexpected format.",
   "error.ipc_unavailable": "Could not connect to the backend.",
@@ -479,6 +489,17 @@ export const ru = {
   "error.unsafe_archive": "Архив содержит недопустимые записи.",
   "error.local_limit_exceeded":
     "Превышен лимит обработки локального содержимого.",
+  "error.profile_not_found": "Профиль не найден.",
+  "error.profile_locked":
+    "Профиль занят другой операцией или заблокирован во время запуска.",
+  "error.profile_revision_mismatch":
+    "Профиль изменился в другой операции. Обновите данные и повторите.",
+  "error.profile_invalid_state":
+    "Действие недоступно для текущего состояния профиля.",
+  "error.profile_storage_failed":
+    "Не удалось безопасно прочитать или сохранить данные профиля.",
+  "error.invalid_profile_response":
+    "Ядро вернуло данные профиля в неожиданном формате.",
   "error.invalid_job_response":
     "Ядро вернуло данные задачи в неожиданном формате.",
   "error.ipc_unavailable": "Не удалось связаться с ядром.",

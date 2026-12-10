@@ -7,6 +7,7 @@ mod catalog_ipc;
 mod jobs_ipc;
 mod preview;
 mod preview_ipc;
+mod profiles_ipc;
 mod settings_ipc;
 mod storage;
 
@@ -37,7 +38,15 @@ fn with_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builde
         catalog_ipc::open_project_link,
         preview_ipc::preview_installation,
         preview_ipc::cancel_installation_preview,
-        preview_ipc::verify_preview_freshness
+        preview_ipc::verify_preview_freshness,
+        profiles_ipc::list_profiles,
+        profiles_ipc::get_profile,
+        profiles_ipc::create_profile,
+        profiles_ipc::update_profile,
+        profiles_ipc::clone_profile,
+        profiles_ipc::archive_profile,
+        profiles_ipc::restore_profile,
+        profiles_ipc::delete_profile
     ])
 }
 
@@ -340,6 +349,140 @@ mod tests {
             app.state::<super::catalog::Catalog>().shutdown().await;
             jobs.shutdown().await;
         });
+    }
+
+    #[test]
+    fn profiles_ipc_validates_payload_and_scope() {
+        use serde_json::json;
+        use tauri::Manager;
+
+        let root = tempfile::tempdir().unwrap();
+        let paths = super::app_paths::AppPaths::from_root(root.path()).unwrap();
+        let storage = tauri::async_runtime::block_on(super::storage::Storage::open(&paths));
+        assert!(storage.is_ok());
+
+        let app = super::with_commands(mock_builder())
+            .build(tauri::generate_context!())
+            .unwrap();
+        app.manage::<super::StorageState>(storage);
+        let window = |label| {
+            WebviewWindowBuilder::new(&app, label, WebviewUrl::default())
+                .data_directory(root.path().join(label))
+                .build()
+                .unwrap()
+        };
+        let main = window("main");
+        let other = window("other");
+
+        let invoke_ok = |cmd: &str, payload: serde_json::Value| -> serde_json::Value {
+            get_ipc_response(&main, request(cmd, payload))
+                .unwrap()
+                .deserialize()
+                .unwrap()
+        };
+
+        let created = invoke_ok(
+            "create_profile",
+            json!({
+                "profile": {
+                    "name": "IPC Fabric",
+                    "game_version": "1.21.1",
+                    "loader": "fabric",
+                    "loader_version": "0.16.4"
+                }
+            }),
+        );
+        let id = created["id"].as_str().unwrap().to_owned();
+        let rev = created["revision"].as_str().unwrap().to_owned();
+        assert_eq!(created["state"], "draft");
+
+        // Changing game_version via update_profile is rejected (deny_unknown_fields)
+        let bad_update = get_ipc_response(
+            &main,
+            request(
+                "update_profile",
+                json!({
+                    "profile": {
+                        "id": id,
+                        "expected_revision": rev,
+                        "game_version": "1.20.1"
+                    }
+                }),
+            ),
+        )
+        .unwrap_err();
+        assert_eq!(bad_update["code"], "INVALID_REQUEST");
+
+        let listed = invoke_ok("list_profiles", json!({}));
+        assert_eq!(listed.as_array().unwrap().len(), 1);
+        let fetched = invoke_ok("get_profile", json!({ "id": id }));
+        assert_eq!(fetched["name"], "IPC Fabric");
+
+        let archived = invoke_ok(
+            "archive_profile",
+            json!({ "request": { "id": id, "expected_revision": rev } }),
+        );
+        assert_eq!(archived["state"], "archived");
+        let rev2 = archived["revision"].as_str().unwrap().to_owned();
+
+        let restored = invoke_ok(
+            "restore_profile",
+            json!({ "request": { "id": id, "expected_revision": rev2 } }),
+        );
+        assert_eq!(restored["state"], "draft");
+        let rev3 = restored["revision"].as_str().unwrap().to_owned();
+
+        let cloned = invoke_ok(
+            "clone_profile",
+            json!({ "request": { "source_id": id, "name": "IPC Clone" } }),
+        );
+        assert_ne!(cloned["id"], id);
+
+        let deleted = invoke_ok(
+            "delete_profile",
+            json!({ "request": { "id": id, "expected_revision": rev3, "confirm": true } }),
+        );
+        assert_eq!(deleted["id"], id);
+
+        let dummy_id = uuid::Uuid::new_v4();
+        let dummy_rev = uuid::Uuid::new_v4();
+        for (command, payload) in [
+            ("list_profiles", json!({})),
+            ("get_profile", json!({ "id": dummy_id })),
+            (
+                "create_profile",
+                json!({ "profile": { "name": "X", "game_version": "1.21.1", "loader": "vanilla" } }),
+            ),
+            (
+                "update_profile",
+                json!({ "profile": { "id": dummy_id, "expected_revision": dummy_rev } }),
+            ),
+            (
+                "clone_profile",
+                json!({ "request": { "source_id": dummy_id, "name": "Y" } }),
+            ),
+            (
+                "archive_profile",
+                json!({ "request": { "id": dummy_id, "expected_revision": dummy_rev } }),
+            ),
+            (
+                "restore_profile",
+                json!({ "request": { "id": dummy_id, "expected_revision": dummy_rev } }),
+            ),
+            (
+                "delete_profile",
+                json!({ "request": { "id": dummy_id, "expected_revision": dummy_rev, "confirm": true } }),
+            ),
+        ] {
+            assert!(get_ipc_response(&other, request(command, payload.clone())).is_err());
+            let mut remote = request(command, payload);
+            remote.url = "https://example.invalid".parse().unwrap();
+            assert!(get_ipc_response(&main, remote).is_err());
+        }
+
+        if let Ok(storage) = app.state::<super::StorageState>().inner() {
+            tauri::async_runtime::block_on(storage.close());
+        }
     }
 
     #[test]

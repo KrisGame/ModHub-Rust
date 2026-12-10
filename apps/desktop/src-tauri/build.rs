@@ -19,6 +19,14 @@ fn main() {
             "preview_installation",
             "cancel_installation_preview",
             "verify_preview_freshness",
+            "list_profiles",
+            "get_profile",
+            "create_profile",
+            "update_profile",
+            "clone_profile",
+            "archive_profile",
+            "restore_profile",
+            "delete_profile",
         ]));
     tauri_build::try_build(attributes).expect("failed to configure the ModHub application");
 }

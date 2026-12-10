@@ -68,6 +68,30 @@ const errorDetails = {
     message_key: "error.local_limit_exceeded",
     retryable: false,
   },
+  PROFILE_NOT_FOUND: {
+    message_key: "error.profile_not_found",
+    retryable: false,
+  },
+  PROFILE_LOCKED: {
+    message_key: "error.profile_locked",
+    retryable: true,
+  },
+  PROFILE_REVISION_MISMATCH: {
+    message_key: "error.profile_revision_mismatch",
+    retryable: false,
+  },
+  PROFILE_INVALID_STATE: {
+    message_key: "error.profile_invalid_state",
+    retryable: false,
+  },
+  PROFILE_STORAGE_FAILED: {
+    message_key: "error.profile_storage_failed",
+    retryable: false,
+  },
+  INVALID_PROFILE_RESPONSE: {
+    message_key: "error.invalid_profile_response",
+    retryable: false,
+  },
   INVALID_JOB_RESPONSE: {
     message_key: "error.invalid_job_response",
     retryable: false,
@@ -136,7 +160,12 @@ export function parseNativeAppError(value: unknown): AppError | undefined {
       code === "PROVIDER_CANCELLED" ||
       code === "LOCAL_READ_FAILED" ||
       code === "UNSAFE_ARCHIVE" ||
-      code === "LOCAL_LIMIT_EXCEEDED") &&
+      code === "LOCAL_LIMIT_EXCEEDED" ||
+      code === "PROFILE_NOT_FOUND" ||
+      code === "PROFILE_LOCKED" ||
+      code === "PROFILE_REVISION_MISMATCH" ||
+      code === "PROFILE_INVALID_STATE" ||
+      code === "PROFILE_STORAGE_FAILED") &&
     value.message_key === errorDetails[code].message_key &&
     value.retryable === errorDetails[code].retryable &&
     isRecord(value.params) &&

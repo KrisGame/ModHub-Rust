@@ -20,6 +20,14 @@
     "allow-preview-installation",
     "allow-cancel-installation-preview",
     "allow-verify-preview-freshness",
+    "allow-list-profiles",
+    "allow-get-profile",
+    "allow-create-profile",
+    "allow-update-profile",
+    "allow-clone-profile",
+    "allow-archive-profile",
+    "allow-restore-profile",
+    "allow-delete-profile",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]
