@@ -79,7 +79,7 @@ fn fresh_migration_constraints_and_reopen() {
                 .fetch_all(&reopened.pool)
                 .await
                 .unwrap();
-        assert_eq!(migrations, [1, 2, 3, 4]);
+        assert_eq!(migrations, [1, 2, 3, 4, 5]);
         let mut connection = reopened.pool.acquire().await.unwrap();
         assert_setting(&mut connection).await;
         drop(connection);
@@ -95,6 +95,7 @@ fn upgrade_from_previous_schema_preserves_settings_and_profiles_and_adds_drafts(
         "0001_settings.sql",
         "0002_matching_decisions.sql",
         "0003_profiles.sql",
+        "0004_drafts.sql",
     ] {
         std::fs::copy(
             Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -133,7 +134,7 @@ fn upgrade_from_previous_schema_preserves_settings_and_profiles_and_adds_drafts(
                 .fetch_all(&old_storage.pool)
                 .await
                 .unwrap();
-        assert_eq!(old_versions, [1, 2, 3]);
+        assert_eq!(old_versions, [1, 2, 3, 4]);
         old_storage.close().await;
 
         let upgraded = Storage::open(&paths).await.unwrap();
@@ -142,7 +143,7 @@ fn upgrade_from_previous_schema_preserves_settings_and_profiles_and_adds_drafts(
                 .fetch_all(&upgraded.pool)
                 .await
                 .unwrap();
-        assert_eq!(new_versions, [1, 2, 3, 4]);
+        assert_eq!(new_versions, [1, 2, 3, 4, 5]);
         let mut conn = upgraded.pool.acquire().await.unwrap();
         assert_setting(&mut conn).await;
         drop(conn);
@@ -162,6 +163,18 @@ fn upgrade_from_previous_schema_preserves_settings_and_profiles_and_adds_drafts(
                 .unwrap(),
             modhub::drafts::DraftLoadOutcome::NotFound
         );
+        // Verify 0005_downloads CHECK constraints: query string in target_url rejected.
+        assert!(
+            sqlx::query(
+                "INSERT INTO downloads (id, kind, source, dedup_key, target_url, filename, state) \
+                 VALUES (?, 'mod', 'modrinth', 'k', 'https://cdn.modrinth.com/a.jar?token=secret', 'a.jar', 'queued')"
+            )
+            .bind(uuid::Uuid::new_v4().hyphenated().to_string())
+            .execute(&upgraded.pool)
+            .await
+            .is_err()
+        );
+        assert!(upgraded.downloads().list_all().await.unwrap().is_empty());
         upgraded.close().await;
     });
 }
@@ -178,7 +191,7 @@ fn concurrent_initializations_apply_migration_once() {
             .fetch_one(&second.pool)
             .await
             .unwrap();
-        assert_eq!(count, 4);
+        assert_eq!(count, 5);
         first.close().await;
         second.close().await;
     });
@@ -242,7 +255,7 @@ fn failing_upgrade_rolls_back_and_keeps_previous_database() {
             .fetch_all(&storage.pool)
             .await
             .unwrap();
-        assert_eq!(versions, [1, 2, 3, 4]);
+        assert_eq!(versions, [1, 2, 3, 4, 5]);
         let mut connection = storage.pool.acquire().await.unwrap();
         assert_setting(&mut connection).await;
         drop(connection);

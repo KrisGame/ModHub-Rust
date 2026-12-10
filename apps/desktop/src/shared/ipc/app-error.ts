@@ -92,6 +92,34 @@ const errorDetails = {
     message_key: "error.draft_storage_failed",
     retryable: false,
   },
+  FILE_RESTRICTED: {
+    message_key: "error.file_restricted",
+    retryable: false,
+  },
+  HASH_MISMATCH: {
+    message_key: "error.hash_mismatch",
+    retryable: false,
+  },
+  DISK_FULL: {
+    message_key: "error.disk_full",
+    retryable: false,
+  },
+  DOWNLOAD_NOT_FOUND: {
+    message_key: "error.download_not_found",
+    retryable: false,
+  },
+  DOWNLOAD_CAPACITY: {
+    message_key: "error.download_capacity",
+    retryable: true,
+  },
+  DOWNLOAD_INVALID_STATE: {
+    message_key: "error.download_invalid_state",
+    retryable: false,
+  },
+  DOWNLOAD_STORAGE_FAILED: {
+    message_key: "error.download_storage_failed",
+    retryable: false,
+  },
   INVALID_DRAFT_RESPONSE: {
     message_key: "error.invalid_draft_response",
     retryable: false,
@@ -174,7 +202,14 @@ export function parseNativeAppError(value: unknown): AppError | undefined {
       code === "PROFILE_REVISION_MISMATCH" ||
       code === "PROFILE_INVALID_STATE" ||
       code === "PROFILE_STORAGE_FAILED" ||
-      code === "DRAFT_STORAGE_FAILED") &&
+      code === "DRAFT_STORAGE_FAILED" ||
+      code === "FILE_RESTRICTED" ||
+      code === "HASH_MISMATCH" ||
+      code === "DISK_FULL" ||
+      code === "DOWNLOAD_NOT_FOUND" ||
+      code === "DOWNLOAD_CAPACITY" ||
+      code === "DOWNLOAD_INVALID_STATE" ||
+      code === "DOWNLOAD_STORAGE_FAILED") &&
     value.message_key === errorDetails[code].message_key &&
     value.retryable === errorDetails[code].retryable &&
     isRecord(value.params) &&

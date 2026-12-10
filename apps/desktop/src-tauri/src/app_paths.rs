@@ -7,6 +7,7 @@ use cap_std::{
     ambient_authority,
     fs::{Dir as CapDir, OpenOptions as CapOpenOptions},
 };
+use modhub::downloads::DownloadId;
 use modhub::lockfile::{MAX_LOCKFILE_BYTES, is_safe_path_component};
 use modhub::profiles::ProfileId;
 use modhub::providers::ContentKind;
@@ -525,6 +526,289 @@ impl AppPaths {
         remove_dir_no_follow(&target, 0)
     }
 
+    pub(crate) fn prepare_download_staging_dir(&self) -> Result<PathBuf, AppError> {
+        self.download_staging_dir_io(true)
+            .map_err(map_download_fs_error("prepare_download_staging"))
+    }
+
+    pub(crate) fn open_download_part_for_write(
+        &self,
+        id: DownloadId,
+        truncate: bool,
+    ) -> Result<(fs::File, u64), AppError> {
+        let dir = self.prepare_download_staging_dir()?;
+        let name = format!("{}.part", id.as_hyphenated());
+        validate_single_segment(&name)
+            .map_err(|_| AppError::new(ErrorCode::PathInvalid, "open_download_part"))?;
+        let path = dir.join(&name);
+        if let Ok(meta) = path.symlink_metadata()
+            && (!meta.is_file() || redirects(&meta))
+        {
+            return Err(AppError::new(ErrorCode::PathInvalid, "open_download_part"));
+        }
+        let mut opts = OpenOptions::new();
+        opts.read(true).write(true).create(true);
+        if truncate {
+            opts.truncate(true);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+            opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.custom_flags(libc::O_NOFOLLOW);
+        }
+        let file = opts
+            .open(&path)
+            .map_err(map_download_fs_error("open_download_part"))?;
+        let meta = file
+            .metadata()
+            .map_err(map_download_fs_error("open_download_part"))?;
+        if !meta.is_file() || redirects(&meta) {
+            return Err(AppError::new(ErrorCode::PathInvalid, "open_download_part"));
+        }
+        Ok((file, meta.len()))
+    }
+
+    pub(crate) fn open_download_part_for_read(&self, id: DownloadId) -> Result<fs::File, AppError> {
+        let dir = self
+            .download_staging_dir_io(false)
+            .map_err(map_download_fs_error("read_download_part"))?;
+        let name = format!("{}.part", id.as_hyphenated());
+        validate_single_segment(&name)
+            .map_err(|_| AppError::new(ErrorCode::PathInvalid, "read_download_part"))?;
+        let path = dir.join(&name);
+        open_file_no_follow(&path).map_err(map_download_fs_error("read_download_part"))
+    }
+
+    pub(crate) fn stat_download_part(&self, id: DownloadId) -> Result<Option<u64>, AppError> {
+        let dir = match self.download_staging_dir_io(false) {
+            Ok(dir) => dir,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(map_download_fs_error("stat_download_part")(error)),
+        };
+        let name = format!("{}.part", id.as_hyphenated());
+        let path = dir.join(name);
+        match path.symlink_metadata() {
+            Ok(meta) => {
+                if !meta.is_file() || redirects(&meta) {
+                    return Err(AppError::new(ErrorCode::PathInvalid, "stat_download_part"));
+                }
+                Ok(Some(meta.len()))
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(map_download_fs_error("stat_download_part")(error)),
+        }
+    }
+
+    pub(crate) fn remove_download_part(&self, id: DownloadId) -> Result<(), AppError> {
+        let dir = match self.download_staging_dir_io(false) {
+            Ok(dir) => dir,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(map_download_fs_error("remove_download_part")(error)),
+        };
+        let name = format!("{}.part", id.as_hyphenated());
+        let path = dir.join(name);
+        let meta = match path.symlink_metadata() {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(map_download_fs_error("remove_download_part")(error)),
+        };
+        if !meta.is_file() || redirects(&meta) {
+            return Err(AppError::new(
+                ErrorCode::PathInvalid,
+                "remove_download_part",
+            ));
+        }
+        clear_windows_readonly(&path, &meta)
+            .and_then(|()| fs::remove_file(&path))
+            .map_err(map_download_fs_error("remove_download_part"))
+    }
+
+    pub(crate) fn list_download_part_ids(&self) -> Result<Vec<DownloadId>, AppError> {
+        let dir = match self.download_staging_dir_io(false) {
+            Ok(dir) => dir,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(map_download_fs_error("list_download_parts")(error)),
+        };
+        let mut ids = Vec::new();
+        for entry in fs::read_dir(&dir).map_err(map_download_fs_error("list_download_parts"))? {
+            let entry = entry.map_err(map_download_fs_error("list_download_parts"))?;
+            let info = entry
+                .path()
+                .symlink_metadata()
+                .map_err(map_download_fs_error("list_download_parts"))?;
+            if redirects(&info) || !info.is_file() {
+                continue;
+            }
+            if let Some(name) = entry.file_name().to_str()
+                && let Some(stem) = name.strip_suffix(".part")
+                && let Ok(id) = DownloadId::parse_str(stem)
+            {
+                ids.push(id);
+            }
+        }
+        Ok(ids)
+    }
+
+    pub(crate) fn prepare_artifact_cache_dir(&self) -> Result<PathBuf, AppError> {
+        self.artifact_cache_root_io(true)
+            .map_err(map_download_fs_error("prepare_artifact_cache"))
+    }
+
+    pub(crate) fn publish_part_to_artifact_cache(
+        &self,
+        id: DownloadId,
+        sha256: &str,
+    ) -> Result<String, AppError> {
+        let rel_path = modhub::downloads::artifact_cache_rel_path(sha256)?;
+        let canonical_sha = sha256.to_ascii_lowercase();
+        let staging_dir = self
+            .download_staging_dir_io(false)
+            .map_err(map_download_fs_error("publish_artifact"))?;
+        let part_name = format!("{}.part", id.as_hyphenated());
+        let part_path = staging_dir.join(part_name);
+        let part_meta = part_path
+            .symlink_metadata()
+            .map_err(map_download_fs_error("publish_artifact"))?;
+        if !part_meta.is_file() || redirects(&part_meta) {
+            return Err(AppError::new(ErrorCode::PathInvalid, "publish_artifact"));
+        }
+
+        let sha_root = self.prepare_artifact_cache_dir()?;
+        let prefix = &canonical_sha[..2];
+        let bucket_dir = ensure_real_dir(&sha_root, prefix)
+            .map_err(map_download_fs_error("publish_artifact"))?;
+        let bin_name = format!("{canonical_sha}.bin");
+        validate_single_segment(&bin_name)
+            .map_err(|_| AppError::new(ErrorCode::PathInvalid, "publish_artifact"))?;
+        let target_path = bucket_dir.join(&bin_name);
+        if let Ok(meta) = target_path.symlink_metadata() {
+            if !meta.is_file() || redirects(&meta) {
+                return Err(AppError::new(ErrorCode::PathInvalid, "publish_artifact"));
+            }
+            if verify_file_sha256_no_follow(&target_path, &canonical_sha).unwrap_or(false) {
+                // Existing verified file already present; remove staging .part cleanly.
+                clear_windows_readonly(&part_path, &part_meta)
+                    .and_then(|()| fs::remove_file(&part_path))
+                    .map_err(map_download_fs_error("publish_artifact"))?;
+                return Ok(rel_path);
+            }
+            // Corrupted existing cache file: replace it with the freshly verified .part.
+            clear_windows_readonly(&target_path, &meta)
+                .and_then(|()| fs::remove_file(&target_path))
+                .map_err(map_download_fs_error("publish_artifact"))?;
+        }
+
+        fs::rename(&part_path, &target_path).map_err(map_download_fs_error("publish_artifact"))?;
+        Ok(rel_path)
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn open_cached_artifact_for_read(
+        &self,
+        sha256: &str,
+    ) -> Result<Option<fs::File>, AppError> {
+        let _ = modhub::downloads::artifact_cache_rel_path(sha256)?;
+        let canonical_sha = sha256.to_ascii_lowercase();
+        let sha_root = match self.artifact_cache_root_io(false) {
+            Ok(dir) => dir,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(map_download_fs_error("open_cached_artifact")(error)),
+        };
+        let bucket_dir = match verify_real_dir(&sha_root, &canonical_sha[..2]) {
+            Ok(dir) => dir,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(map_download_fs_error("open_cached_artifact")(error)),
+        };
+        let bin_name = format!("{canonical_sha}.bin");
+        let path = bucket_dir.join(bin_name);
+        match open_file_no_follow(&path) {
+            Ok(file) => Ok(Some(file)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(map_download_fs_error("open_cached_artifact")(error)),
+        }
+    }
+
+    pub(crate) fn remove_cached_artifact(&self, sha256: &str) -> Result<(), AppError> {
+        let _ = modhub::downloads::artifact_cache_rel_path(sha256)?;
+        let canonical_sha = sha256.to_ascii_lowercase();
+        let sha_root = match self.artifact_cache_root_io(false) {
+            Ok(dir) => dir,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(map_download_fs_error("remove_cached_artifact")(error)),
+        };
+        let bucket_dir = match verify_real_dir(&sha_root, &canonical_sha[..2]) {
+            Ok(dir) => dir,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(map_download_fs_error("remove_cached_artifact")(error)),
+        };
+        let bin_name = format!("{canonical_sha}.bin");
+        let path = bucket_dir.join(bin_name);
+        let meta = match path.symlink_metadata() {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(map_download_fs_error("remove_cached_artifact")(error)),
+        };
+        if !meta.is_file() || redirects(&meta) {
+            return Err(AppError::new(
+                ErrorCode::PathInvalid,
+                "remove_cached_artifact",
+            ));
+        }
+        clear_windows_readonly(&path, &meta)
+            .and_then(|()| fs::remove_file(&path))
+            .map_err(map_download_fs_error("remove_cached_artifact"))?;
+        let _ = fs::remove_dir(&bucket_dir);
+        Ok(())
+    }
+
+    pub(crate) fn available_disk_bytes(&self) -> Result<u64, AppError> {
+        let canonical = self
+            .canonical_root_io(true)
+            .map_err(map_download_fs_error("check_disk_space"))?;
+        query_free_disk_bytes(&canonical).map_err(map_download_fs_error("check_disk_space"))
+    }
+
+    fn download_staging_dir_io(&self, create: bool) -> io::Result<PathBuf> {
+        let canonical_root = self.canonical_root_io(create)?;
+        if create {
+            let staging = ensure_real_dir(&canonical_root, "staging")?;
+            ensure_real_dir(&staging, "downloads")
+        } else {
+            let staging = verify_real_dir(&canonical_root, "staging")?;
+            verify_real_dir(&staging, "downloads")
+        }
+    }
+
+    fn artifact_cache_root_io(&self, create: bool) -> io::Result<PathBuf> {
+        let canonical_root = self.canonical_root_io(create)?;
+        if create {
+            let cache = ensure_real_dir(&canonical_root, "cache")?;
+            let artifacts = ensure_real_dir(&cache, "artifacts")?;
+            ensure_real_dir(&artifacts, "sha256")
+        } else {
+            let cache = verify_real_dir(&canonical_root, "cache")?;
+            let artifacts = verify_real_dir(&cache, "artifacts")?;
+            verify_real_dir(&artifacts, "sha256")
+        }
+    }
+
+    #[cfg(test)]
+    #[allow(dead_code)]
+    pub(crate) fn staging_downloads_dir(&self) -> PathBuf {
+        self.root.join("staging").join("downloads")
+    }
+
+    #[cfg(test)]
+    pub(crate) fn artifact_cache_dir(&self) -> PathBuf {
+        self.root.join("cache").join("artifacts").join("sha256")
+    }
+
     #[cfg(test)]
     pub(crate) fn data(&self) -> PathBuf {
         self.root.join("data")
@@ -940,6 +1224,89 @@ fn scan_saves_datapacks(
         )?;
     }
     Ok(())
+}
+
+fn verify_file_sha256_no_follow(path: &Path, expected_sha256: &str) -> io::Result<bool> {
+    let mut file = open_file_no_follow(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hex::encode(hasher.finalize()).eq_ignore_ascii_case(expected_sha256))
+}
+
+fn map_download_fs_error(op: &'static str) -> impl FnOnce(io::Error) -> AppError {
+    move |error| {
+        if is_disk_full_error(&error) {
+            AppError::new(ErrorCode::DiskFull, op)
+        } else if error.kind() == io::ErrorKind::InvalidInput
+            || error.kind() == io::ErrorKind::PermissionDenied
+        {
+            AppError::new(ErrorCode::PathInvalid, op)
+        } else {
+            AppError::new(ErrorCode::DownloadStorageFailed, op)
+        }
+    }
+}
+
+pub(crate) fn is_disk_full_error(error: &io::Error) -> bool {
+    if error.kind() == io::ErrorKind::StorageFull {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        // ERROR_HANDLE_DISK_FULL (39) and ERROR_DISK_FULL (112)
+        matches!(error.raw_os_error(), Some(39 | 112))
+    }
+    #[cfg(not(windows))]
+    {
+        matches!(error.raw_os_error(), Some(28))
+    }
+}
+
+#[cfg(windows)]
+fn query_free_disk_bytes(path: &Path) -> io::Result<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    unsafe extern "system" {
+        fn GetDiskFreeSpaceExW(
+            lpDirectoryName: *const u16,
+            lpFreeBytesAvailableToCaller: *mut u64,
+            lpTotalNumberOfBytes: *mut u64,
+            lpTotalNumberOfFreeBytes: *mut u64,
+        ) -> i32;
+    }
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut free_to_caller: u64 = 0;
+    let mut total: u64 = 0;
+    let mut total_free: u64 = 0;
+    // SAFETY: `wide` is a valid null-terminated UTF-16 string and output pointers are valid stack locals.
+    let ok = unsafe {
+        GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            &mut free_to_caller,
+            &mut total,
+            &mut total_free,
+        )
+    };
+    if ok == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(free_to_caller)
+    }
+}
+
+#[cfg(not(windows))]
+fn query_free_disk_bytes(_path: &Path) -> io::Result<u64> {
+    Ok(u64::MAX)
 }
 
 fn redirects(info: &Metadata) -> bool {

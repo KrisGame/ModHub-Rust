@@ -1,4 +1,5 @@
 pub mod dependencies;
+pub mod downloads;
 pub mod drafts;
 pub mod error;
 pub mod jobs;

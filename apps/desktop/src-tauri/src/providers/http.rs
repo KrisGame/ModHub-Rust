@@ -351,7 +351,7 @@ fn seconds_header(headers: &HeaderMap, name: &str) -> Option<Duration> {
         .map(Duration::from_secs)
 }
 
-fn retry_after(headers: &HeaderMap) -> Option<Duration> {
+pub fn retry_after(headers: &HeaderMap) -> Option<Duration> {
     seconds_header(headers, "retry-after").or_else(|| {
         let raw = headers.get("retry-after")?.to_str().ok()?;
         let normalized = raw

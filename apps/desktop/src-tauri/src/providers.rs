@@ -13,6 +13,7 @@ mod http_fixture;
 pub mod local;
 mod model;
 pub mod modrinth;
+pub use http::retry_after as parse_retry_after;
 pub use model::*;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]

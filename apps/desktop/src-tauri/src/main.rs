@@ -4,6 +4,7 @@ mod app_info;
 mod app_paths;
 mod catalog;
 mod catalog_ipc;
+mod downloads_manager;
 mod drafts_ipc;
 mod jobs_ipc;
 mod preview;
@@ -14,12 +15,17 @@ mod storage;
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
-use crate::{app_paths::AppPaths, error::AppError, storage::Storage};
+use crate::{
+    app_paths::AppPaths, downloads_manager::DownloadManager, error::AppError, storage::Storage,
+};
+use modhub::downloads::DOWNLOAD_CHANGED_EVENT;
 use modhub::error;
 use modhub::jobs::{CHANGED_EVENT, JobManager};
+use serde::Serialize;
 use tauri::{Emitter, EventTarget, Manager, RunEvent};
 
 type StorageState = Result<Storage, AppError>;
+type DownloadManagerState = Option<DownloadManager>;
 
 fn with_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
     builder.invoke_handler(tauri::generate_handler![
@@ -55,21 +61,21 @@ fn with_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builde
     ])
 }
 
-fn forward_job_events<R: tauri::Runtime>(
+fn forward_main_events<R: tauri::Runtime, T: Serialize + Clone + Send + 'static>(
     app: &tauri::AppHandle<R>,
-    jobs: &JobManager,
+    event_name: &'static str,
+    mut events: tokio::sync::broadcast::Receiver<T>,
 ) -> tauri::async_runtime::JoinHandle<()> {
     let app = app.clone();
-    let mut events = jobs.subscribe();
     tauri::async_runtime::spawn(async move {
         loop {
             match events.recv().await {
                 Ok(event) => {
                     if app
-                        .emit_to(EventTarget::webview_window("main"), CHANGED_EVENT, event)
+                        .emit_to(EventTarget::webview_window("main"), event_name, event)
                         .is_err()
                     {
-                        tracing::warn!("Failed to deliver job event");
+                        tracing::warn!(event_name, "Failed to deliver window event");
                     }
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
@@ -81,7 +87,8 @@ fn forward_job_events<R: tauri::Runtime>(
 
 struct Shutdown {
     phase: AtomicU8,
-    events: tauri::async_runtime::JoinHandle<()>,
+    job_events: tauri::async_runtime::JoinHandle<()>,
+    download_events: Option<tauri::async_runtime::JoinHandle<()>>,
 }
 
 async fn drain_jobs_and_close_storage(jobs: &JobManager, storage: &StorageState) {
@@ -110,15 +117,38 @@ fn main() {
         .setup(|app| {
             let storage = AppPaths::resolve(app)
                 .and_then(|paths| tauri::async_runtime::block_on(Storage::open(&paths)));
-            app.manage::<StorageState>(storage);
             let jobs = JobManager::new();
-            let events = forward_job_events(app.handle(), &jobs);
+            let job_events = forward_main_events(app.handle(), CHANGED_EVENT, jobs.subscribe());
+            let mut download_events = None;
+            let downloads: DownloadManagerState = match &storage {
+                Ok(st) => match DownloadManager::new(st.clone(), jobs.clone()) {
+                    Ok(dm) => {
+                        if tauri::async_runtime::block_on(dm.recover_on_startup(true)).is_err() {
+                            tracing::warn!("Download queue recovery on startup failed");
+                        }
+                        download_events = Some(forward_main_events(
+                            app.handle(),
+                            DOWNLOAD_CHANGED_EVENT,
+                            dm.subscribe(),
+                        ));
+                        Some(dm)
+                    }
+                    Err(_) => {
+                        tracing::warn!("DownloadManager could not be initialized");
+                        None
+                    }
+                },
+                Err(_) => None,
+            };
+            app.manage::<StorageState>(storage);
+            app.manage::<DownloadManagerState>(downloads);
             app.manage(jobs);
             app.manage(catalog::Catalog::new(None));
             app.manage(preview::PreviewService::new());
             app.manage(Shutdown {
                 phase: AtomicU8::new(0),
-                events,
+                job_events,
+                download_events,
             });
             Ok(())
         })
@@ -140,6 +170,9 @@ fn main() {
                 }
                 let app = app.clone();
                 tauri::async_runtime::spawn(async move {
+                    if let Some(dm) = app.state::<DownloadManagerState>().inner() {
+                        dm.begin_shutdown();
+                    }
                     app.state::<preview::PreviewService>()
                         .shutdown(app.state::<JobManager>().inner());
                     app.state::<catalog::Catalog>().shutdown().await;
@@ -149,7 +182,10 @@ fn main() {
                     )
                     .await;
                     let shutdown = app.state::<Shutdown>();
-                    shutdown.events.abort();
+                    shutdown.job_events.abort();
+                    if let Some(handle) = &shutdown.download_events {
+                        handle.abort();
+                    }
                     shutdown.phase.store(2, Ordering::Release);
                     app.exit(code.unwrap_or(0));
                 });

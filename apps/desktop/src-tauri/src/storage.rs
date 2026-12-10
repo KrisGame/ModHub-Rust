@@ -8,6 +8,7 @@ use crate::app_paths::AppPaths;
 use crate::error::{AppError, ErrorCode};
 use modhub::profiles::ProfileLockRegistry;
 
+pub(crate) mod downloads;
 pub(crate) mod drafts;
 pub(crate) mod profile_snapshot;
 pub(crate) mod profiles;
@@ -73,6 +74,19 @@ impl Storage {
 
     pub(crate) async fn close(&self) {
         self.pool.close().await;
+    }
+
+    pub(crate) fn paths(&self) -> &AppPaths {
+        &self.paths
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pool_for_test(&self) -> &SqlitePool {
+        &self.pool
+    }
+
+    pub(crate) fn downloads(&self) -> downloads::DownloadStore {
+        downloads::DownloadStore::new(self.pool.clone())
     }
 
     pub(crate) fn settings(&self) -> settings::SettingsService<'_> {

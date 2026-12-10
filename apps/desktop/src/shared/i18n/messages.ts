@@ -203,6 +203,17 @@ export const en = {
   "error.profile_storage_failed": "Could not save or read profile data safely.",
   "error.draft_storage_failed":
     "Could not save or read the build draft safely.",
+  "error.file_restricted":
+    "Automatic download is not permitted for this file by the source.",
+  "error.hash_mismatch":
+    "Downloaded file integrity or size verification failed.",
+  "error.disk_full": "Not enough free disk space to complete the operation.",
+  "error.download_not_found": "Download item was not found.",
+  "error.download_capacity": "Download queue capacity limit was reached.",
+  "error.download_invalid_state":
+    "This action is not allowed in the download's current state.",
+  "error.download_storage_failed":
+    "Could not save or read download queue state safely.",
   "error.invalid_draft_response":
     "The backend returned build draft details in an unexpected format.",
   "error.invalid_profile_response":
@@ -504,6 +515,18 @@ export const ru = {
     "Не удалось безопасно прочитать или сохранить данные профиля.",
   "error.draft_storage_failed":
     "Не удалось безопасно прочитать или сохранить черновик сборки.",
+  "error.file_restricted":
+    "Источник запрещает автоматическое скачивание этого файла.",
+  "error.hash_mismatch":
+    "Проверка целостности или размера загруженного файла не пройдена.",
+  "error.disk_full":
+    "Недостаточно свободного места на диске для завершения операции.",
+  "error.download_not_found": "Загрузка не найдена.",
+  "error.download_capacity": "Достигнут предел очереди загрузок.",
+  "error.download_invalid_state":
+    "Действие недоступно для текущего состояния загрузки.",
+  "error.download_storage_failed":
+    "Не удалось безопасно прочитать или сохранить состояние очереди загрузок.",
   "error.invalid_draft_response":
     "Ядро вернуло данные черновика в неожиданном формате.",
   "error.invalid_profile_response":
