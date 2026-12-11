@@ -21,7 +21,11 @@ export function LocaleProvider({
   );
 }
 
+export function useLocale() {
+  return useContext(LocaleContext);
+}
+
 export function useTranslate() {
-  const locale = useContext(LocaleContext);
+  const locale = useLocale();
   return (key: TranslationKey) => translate(locale, key);
 }

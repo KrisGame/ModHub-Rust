@@ -9,6 +9,7 @@ import { Icon } from "../shared/ui/Spatial";
 import { AppShell } from "./AppShell";
 import { SettingsForm } from "./SettingsForm";
 import { CatalogPage } from "./CatalogPage";
+import { ProfilesPage } from "./profiles/ProfilesPage";
 import { LocaleProvider, useTranslate } from "../shared/i18n/LocaleProvider";
 import { systemLocale } from "../shared/i18n/locale";
 
@@ -138,6 +139,9 @@ export function App() {
       <AppShell
         theme={settings?.theme}
         catalog={(visible) => <CatalogPage visible={visible} />}
+        profiles={(visible, profileId) => (
+          <ProfilesPage visible={visible} profileId={profileId} />
+        )}
       >
         {(page) => {
           if (page === "overview") return <Overview />;

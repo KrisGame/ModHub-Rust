@@ -4,7 +4,11 @@ import type { IpcResult } from "../ipc/app-error";
 
 export function useRequest<T>(
   request: (signal: AbortSignal) => Promise<IpcResult<T> | null>,
-  { keepResultOnRetry = false, resetOnRequestChange = false } = {},
+  {
+    keepResultOnRetry = false,
+    resetOnRequestChange = false,
+    refreshKey = 0,
+  } = {},
 ) {
   const [attempt, setAttempt] = useState(0);
   const [completed, setCompleted] = useState<{
@@ -33,7 +37,7 @@ export function useRequest<T>(
 
     void run();
     return () => requestScope.abort();
-  }, [request, attempt]);
+  }, [request, attempt, refreshKey]);
 
   function retry() {
     if (result === null || result.ok || !result.error.retryable) return;

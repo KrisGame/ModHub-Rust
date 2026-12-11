@@ -6,30 +6,38 @@ import type { Theme } from "../shared/ipc/settings";
 
 import { useTranslate } from "../shared/i18n/LocaleProvider";
 
-const pages = ["overview", "catalog", "settings", "about"] as const;
+const pages = ["overview", "catalog", "profiles", "settings", "about"] as const;
 
 type Page = (typeof pages)[number];
 
-function currentPage(): Page {
-  return pages.find((page) => `#${page}` === window.location.hash) ?? pages[0];
+function route() {
+  return window.location.hash;
 }
 
 export function AppShell({
   children,
   catalog,
+  profiles,
   theme,
   activity,
 }: {
   children: (page: Page) => ReactNode;
   catalog: (visible: boolean) => ReactNode;
+  profiles: (visible: boolean, profileId: string | null) => ReactNode;
   theme: Theme | undefined;
   activity?: ReactNode;
 }) {
   const t = useTranslate();
-  const [page, setPage] = useState(currentPage);
+  const [hash, setHash] = useState(route);
+  const profileId = /^#profiles\/([0-9a-f-]{36})$/i.exec(hash)?.[1] ?? null;
+  const page = profileId
+    ? "profiles"
+    : (pages.find((item) => `#${item}` === hash) ?? pages[0]);
   const heading = useRef<HTMLHeadingElement>(null);
-  const previous = useRef(page);
+  const previous = useRef(hash);
   const catalogScroll = useRef(0);
+  const libraryScroll = useRef(0);
+  const library = page === "profiles" && profileId === null;
 
   useLayoutEffect(() => {
     const root = document.documentElement;
@@ -41,28 +49,34 @@ export function AppShell({
 
   useEffect(() => {
     function onNavigate() {
-      setPage(currentPage());
+      setHash(route());
     }
     window.addEventListener("hashchange", onNavigate);
     return () => window.removeEventListener("hashchange", onNavigate);
   }, []);
 
   useLayoutEffect(() => {
-    if (previous.current !== page) {
+    if (previous.current !== hash) {
       heading.current?.focus({ preventScroll: true });
       window.scrollTo({
-        top: page === "catalog" ? catalogScroll.current : 0,
+        top:
+          page === "catalog"
+            ? catalogScroll.current
+            : library
+              ? libraryScroll.current
+              : 0,
         behavior: "instant",
       });
     }
-    previous.current = page;
-    if (page !== "catalog") return;
+    previous.current = hash;
+    if (page !== "catalog" && !library) return;
     const remember = () => {
-      catalogScroll.current = window.scrollY;
+      if (library) libraryScroll.current = window.scrollY;
+      else catalogScroll.current = window.scrollY;
     };
     window.addEventListener("scroll", remember, { passive: true });
     return () => window.removeEventListener("scroll", remember);
-  }, [page]);
+  }, [hash, library, page]);
 
   return (
     <div className="spatial-shell">
@@ -92,7 +106,7 @@ export function AppShell({
                 aria-current={page === item ? "page" : undefined}
               >
                 <Icon name={item} />
-                <span>{t(item)}</span>
+                <span>{t(item === "about" ? "aboutNav" : item)}</span>
               </a>
             </Tooltip>
           ))}
@@ -100,15 +114,24 @@ export function AppShell({
       </header>
       <main
         className={
-          page === "catalog" ? "workspace workspace-catalog" : "workspace"
+          page === "catalog" || page === "profiles"
+            ? "workspace workspace-catalog"
+            : "workspace"
         }
         aria-labelledby="workspace-heading"
       >
-        <PageHeader ref={heading}>{t(page)}</PageHeader>
+        <PageHeader ref={heading}>
+          {t(profileId ? "profiles.workspace" : page)}
+        </PageHeader>
         <div hidden={page !== "catalog"}>
           <ErrorBoundary>{catalog(page === "catalog")}</ErrorBoundary>
         </div>
-        {page !== "catalog" && (
+        <div hidden={page !== "profiles"}>
+          <ErrorBoundary>
+            {profiles(page === "profiles", profileId)}
+          </ErrorBoundary>
+        </div>
+        {page !== "catalog" && page !== "profiles" && (
           <ErrorBoundary key={page}>{children(page)}</ErrorBoundary>
         )}
       </main>

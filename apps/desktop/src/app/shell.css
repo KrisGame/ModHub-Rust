@@ -218,7 +218,7 @@
     block-size: 28px;
   }
   .shell-links {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(5, minmax(0, 1fr));
   }
   .shell-links a {
     justify-content: center;

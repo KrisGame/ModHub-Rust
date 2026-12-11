@@ -6,6 +6,7 @@ const icons = {
   brand: "M3 16V8l7-4 7 4v8l-7 4-7-4Zm0-8 7 4 7-4m-7 4v8m5-12 5 3v8l-5 3",
   overview: "M3 3h7v7H3zm11 0h7v7h-7zM3 14h7v7H3zm11 0h7v7h-7z",
   catalog: "M4 5h16M4 12h16M4 19h16m-12-14v14",
+  profiles: "M3 7h7l2 2h9v10H3zM5 7V4h12v5",
   settings: "M4 6h16M4 12h16M4 18h16M8 3v6m8 0v6m-5 0v6",
   about: "M12 11v6m0-10v.1M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0Z",
   search: "M20 20l-4.1-4.1M18 11a7 7 0 1 1-14 0 7 7 0 0 1 14 0Z",
@@ -42,10 +43,12 @@ export function Dialog({
   ref,
   title,
   children,
+  onCancel,
 }: {
   ref: ComponentProps<"dialog">["ref"];
   title: string;
   children: ReactNode;
+  onCancel?: ComponentProps<"dialog">["onCancel"];
 }) {
   const titleId = useId();
   return (
@@ -53,6 +56,7 @@ export function Dialog({
       ref={ref}
       className="ui-dialog ui-surface"
       aria-labelledby={titleId}
+      onCancel={onCancel}
     >
       <h2 id={titleId}>{title}</h2>
       {children}
