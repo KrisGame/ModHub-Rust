@@ -38,6 +38,13 @@
     "allow-archive-profile",
     "allow-restore-profile",
     "allow-delete-profile",
+    "allow-check-profile-updates",
+    "allow-plan-profile-updates",
+    "allow-apply-profile-updates",
+    "allow-preview-profile-migration",
+    "allow-apply-profile-migration",
+    "allow-cancel-profile-plan",
+    "allow-list-profile-backups",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]

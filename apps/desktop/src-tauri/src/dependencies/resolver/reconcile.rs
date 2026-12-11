@@ -2260,7 +2260,7 @@ pub(super) async fn execute_reconciliation(
                     revert_to_baseline = true;
                     continue;
                 };
-                let others: BTreeSet<usize> = active_after_removals
+                let others: BTreeSet<usize> = kept_installed_indices
                     .iter()
                     .copied()
                     .filter(|&other| other != idx)
@@ -2411,7 +2411,7 @@ pub(super) async fn execute_reconciliation(
             else {
                 continue;
             };
-            let others: BTreeSet<usize> = active_after_removals
+            let others: BTreeSet<usize> = kept_installed_indices
                 .iter()
                 .copied()
                 .filter(|&other| other != idx)

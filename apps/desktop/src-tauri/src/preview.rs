@@ -368,7 +368,7 @@ fn is_cancelled_app_error(error: &AppError) -> bool {
         .is_some_and(|code| code == "PROVIDER_CANCELLED")
 }
 
-fn profile_loader_to_provider_loader(loader: ProfileLoader) -> Loader {
+pub(crate) fn profile_loader_to_provider_loader(loader: ProfileLoader) -> Loader {
     match loader {
         ProfileLoader::Vanilla => Loader::Other("vanilla".to_owned()),
         ProfileLoader::Fabric => Loader::Fabric,
@@ -1099,26 +1099,7 @@ impl ValidatedPreviewRequest {
             });
         }
 
-        let allowed_sources = match input.policy.allowed_sources {
-            None => None,
-            Some(list) => {
-                if list.len() > 3 {
-                    return Err(invalid());
-                }
-                let set: BTreeSet<Source> = list.iter().copied().collect();
-                if set.len() != list.len() {
-                    return Err(invalid());
-                }
-                Some(set)
-            }
-        };
-        let policy = InstallationPolicy {
-            channels: input.policy.channels.into(),
-            allowed_sources,
-            preferred_source: input.policy.preferred_source,
-            allow_source_alternatives: input.policy.allow_source_alternatives,
-            replace_compatible_installed: input.policy.replace_compatible_installed,
-        };
+        let policy = parse_installation_policy(input.policy, command)?;
 
         let mut relationship_choices = BTreeSet::new();
         for choice in input.relationship_choices {
@@ -1149,22 +1130,7 @@ impl ValidatedPreviewRequest {
             }
         }
 
-        let mut confirmations = Vec::with_capacity(input.confirmations.len());
-        for token in input.confirmations {
-            if !valid_hex(&token.snapshot_fingerprint, 64, 64)
-                || !valid_hex(&token.action_fingerprint, 64, 64)
-            {
-                return Err(invalid());
-            }
-            confirmations.push(ActionConfirmation {
-                token: ConfirmationToken {
-                    revision: token.revision,
-                    profile_revision: token.profile_revision,
-                    snapshot_fingerprint: SnapshotFingerprint(token.snapshot_fingerprint),
-                    action_fingerprint: ActionFingerprint(token.action_fingerprint),
-                },
-            });
-        }
+        let confirmations = parse_confirmations(input.confirmations, command)?;
 
         Ok(Self {
             revision: input.revision,
@@ -1186,7 +1152,7 @@ impl ValidatedPreviewRequest {
     }
 }
 
-fn validate_relationship_choice(
+pub(crate) fn validate_relationship_choice(
     choice: RelationshipChoiceDto,
     command: &'static str,
 ) -> Result<RelationshipChoice, AppError> {
@@ -1274,11 +1240,14 @@ fn validate_relationship_choice(
     })
 }
 
-fn parse_freshness_snapshot(
+pub(crate) fn parse_freshness_snapshot(
     dto: FreshnessSnapshotDto,
     command: &'static str,
 ) -> Result<FreshnessSnapshot, AppError> {
-    if !valid_hex(&dto.snapshot_fingerprint, 64, 64) {
+    if dto.revision.get_version() != Some(uuid::Version::Random)
+        || dto.profile_revision.get_version() != Some(uuid::Version::Random)
+        || !valid_hex(&dto.snapshot_fingerprint, 64, 64)
+    {
         return Err(AppError::invalid_request(command));
     }
     Ok(FreshnessSnapshot {
@@ -1288,7 +1257,63 @@ fn parse_freshness_snapshot(
     })
 }
 
-fn safe_text(value: &str, min: usize, max: usize) -> bool {
+pub(crate) fn parse_installation_policy(
+    policy: PreviewPolicyInput,
+    command: &'static str,
+) -> Result<InstallationPolicy, AppError> {
+    let invalid = || AppError::invalid_request(command);
+    let allowed_sources = match policy.allowed_sources {
+        None => None,
+        Some(list) => {
+            if list.len() > 3 {
+                return Err(invalid());
+            }
+            let set: BTreeSet<Source> = list.iter().copied().collect();
+            if set.len() != list.len() {
+                return Err(invalid());
+            }
+            Some(set)
+        }
+    };
+    Ok(InstallationPolicy {
+        channels: policy.channels.into(),
+        allowed_sources,
+        preferred_source: policy.preferred_source,
+        allow_source_alternatives: policy.allow_source_alternatives,
+        replace_compatible_installed: policy.replace_compatible_installed,
+    })
+}
+
+pub(crate) fn parse_confirmations(
+    input: Vec<ConfirmationTokenDto>,
+    command: &'static str,
+) -> Result<Vec<ActionConfirmation>, AppError> {
+    let invalid = || AppError::invalid_request(command);
+    if input.len() > MAX_CONFIRMATIONS {
+        return Err(invalid());
+    }
+    let mut confirmations = Vec::with_capacity(input.len());
+    for token in input {
+        if token.revision.get_version() != Some(uuid::Version::Random)
+            || token.profile_revision.get_version() != Some(uuid::Version::Random)
+            || !valid_hex(&token.snapshot_fingerprint, 64, 64)
+            || !valid_hex(&token.action_fingerprint, 64, 64)
+        {
+            return Err(invalid());
+        }
+        confirmations.push(ActionConfirmation {
+            token: ConfirmationToken {
+                revision: token.revision,
+                profile_revision: token.profile_revision,
+                snapshot_fingerprint: SnapshotFingerprint(token.snapshot_fingerprint),
+                action_fingerprint: ActionFingerprint(token.action_fingerprint),
+            },
+        });
+    }
+    Ok(confirmations)
+}
+
+pub(crate) fn safe_text(value: &str, min: usize, max: usize) -> bool {
     let trimmed = value.trim();
     !trimmed.is_empty()
         && value.len() >= min
@@ -1296,7 +1321,7 @@ fn safe_text(value: &str, min: usize, max: usize) -> bool {
         && !value.chars().any(char::is_control)
 }
 
-fn valid_world_name(value: &str) -> bool {
+pub(crate) fn valid_world_name(value: &str) -> bool {
     if !safe_text(value, 1, MAX_SHORT_TEXT) {
         return false;
     }
@@ -1342,16 +1367,16 @@ fn valid_world_name(value: &str) -> bool {
     )
 }
 
-fn valid_hex(value: &str, min: usize, max: usize) -> bool {
+pub(crate) fn valid_hex(value: &str, min: usize, max: usize) -> bool {
     value.len() >= min && value.len() <= max && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-fn valid_external_key(key: &ExternalKey) -> bool {
+pub(crate) fn valid_external_key(key: &ExternalKey) -> bool {
     let s = key.as_str();
     !s.is_empty() && s.len() <= MAX_KEY_TEXT && !s.chars().any(char::is_control)
 }
 
-fn valid_source_id(id: &SourceId) -> bool {
+pub(crate) fn valid_source_id(id: &SourceId) -> bool {
     match id {
         SourceId::Modrinth(k) | SourceId::Local(k) => valid_external_key(k),
         SourceId::Curseforge(_) => true,
@@ -1767,7 +1792,7 @@ pub(crate) struct InstallPlanDto {
     pub profile_snapshot: Option<ProfileInstalledSnapshot>,
 }
 
-fn project_plan(
+pub(crate) fn project_plan(
     plan: &InstallPlan,
     project_kinds: &BTreeMap<ProjectId, ContentKind>,
     datapack_world: Option<&str>,

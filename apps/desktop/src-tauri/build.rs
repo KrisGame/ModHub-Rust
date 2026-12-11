@@ -37,6 +37,13 @@ fn main() {
             "archive_profile",
             "restore_profile",
             "delete_profile",
+            "check_profile_updates",
+            "plan_profile_updates",
+            "apply_profile_updates",
+            "preview_profile_migration",
+            "apply_profile_migration",
+            "cancel_profile_plan",
+            "list_profile_backups",
         ]));
     tauri_build::try_build(attributes).expect("failed to configure the ModHub application");
 }

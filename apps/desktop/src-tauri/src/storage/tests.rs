@@ -79,7 +79,7 @@ fn fresh_migration_constraints_and_reopen() {
                 .fetch_all(&reopened.pool)
                 .await
                 .unwrap();
-        assert_eq!(migrations, [1, 2, 3, 4, 5, 6]);
+        assert_eq!(migrations, [1, 2, 3, 4, 5, 6, 7]);
         let mut connection = reopened.pool.acquire().await.unwrap();
         assert_setting(&mut connection).await;
         drop(connection);
@@ -144,7 +144,7 @@ fn upgrade_from_previous_schema_preserves_settings_and_profiles_and_adds_drafts(
                 .fetch_all(&upgraded.pool)
                 .await
                 .unwrap();
-        assert_eq!(new_versions, [1, 2, 3, 4, 5, 6]);
+        assert_eq!(new_versions, [1, 2, 3, 4, 5, 6, 7]);
         let mut conn = upgraded.pool.acquire().await.unwrap();
         assert_setting(&mut conn).await;
         drop(conn);
@@ -192,7 +192,7 @@ fn concurrent_initializations_apply_migration_once() {
             .fetch_one(&second.pool)
             .await
             .unwrap();
-        assert_eq!(count, 6);
+        assert_eq!(count, 7);
         first.close().await;
         second.close().await;
     });
@@ -256,7 +256,7 @@ fn failing_upgrade_rolls_back_and_keeps_previous_database() {
             .fetch_all(&storage.pool)
             .await
             .unwrap();
-        assert_eq!(versions, [1, 2, 3, 4, 5, 6]);
+        assert_eq!(versions, [1, 2, 3, 4, 5, 6, 7]);
         let mut connection = storage.pool.acquire().await.unwrap();
         assert_setting(&mut connection).await;
         drop(connection);

@@ -30,7 +30,7 @@ pub struct Membership {
 }
 
 impl Membership {
-    pub(crate) fn projects(&self) -> impl Iterator<Item = &ProjectId> {
+    pub fn projects(&self) -> impl Iterator<Item = &ProjectId> {
         self.projects.iter()
     }
 

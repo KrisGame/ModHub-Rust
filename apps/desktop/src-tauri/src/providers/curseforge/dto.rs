@@ -139,7 +139,7 @@ fn select(mut metadata: Metadata, fields: &[&str]) -> Metadata {
     metadata
 }
 
-pub(crate) fn site_url(url: &str) -> Option<String> {
+pub fn site_url(url: &str) -> Option<String> {
     allowed_url(
         url,
         &["www.curseforge.com", "curseforge.com"],

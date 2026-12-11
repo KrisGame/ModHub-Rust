@@ -17,6 +17,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::error::{AppError, ErrorCode};
 
+pub(crate) mod backups;
 pub(crate) mod install;
 pub(crate) mod worlds;
 

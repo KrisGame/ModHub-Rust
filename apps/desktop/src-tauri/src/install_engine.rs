@@ -12,7 +12,7 @@ pub(crate) use local::{
 };
 
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -61,10 +61,14 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use uuid::Uuid;
 
 use crate::{
+    app_paths::backups::BackupEnvironment,
     downloads_manager::{AppPathsDiskSpaceChecker, DiskSpaceChecker, DownloadManager},
     storage::{
         Storage,
-        install::{InstallOpRecord, NewInstallOp, NewInstallTransaction, OpArtifactReady},
+        install::{
+            InstallOpRecord, NewInstallOp, NewInstallTransaction, NewProfileBackup,
+            NewTransactionMigration, OpArtifactReady,
+        },
         profile_snapshot::ResolvedProfileSnapshot,
     },
 };
@@ -144,6 +148,16 @@ impl FaultInjector for NoopFaultInjector {
     }
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct ProfileMigrationTarget {
+    pub(crate) source_game_version: String,
+    pub(crate) source_loader: ProfileLoader,
+    pub(crate) source_loader_version: Option<String>,
+    pub(crate) target_game_version: String,
+    pub(crate) target_loader: ProfileLoader,
+    pub(crate) target_loader_version: Option<String>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct InstallPlanContext {
     pub(crate) memberships: Vec<Membership>,
@@ -154,6 +168,8 @@ pub(crate) struct InstallPlanContext {
     pub(crate) confirmations: Vec<ActionConfirmation>,
     pub(crate) datapack_world: Option<String>,
     pub(crate) expected_profile_revision: Option<Uuid>,
+    pub(crate) migration: Option<ProfileMigrationTarget>,
+    pub(crate) disable_entry_keys: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -199,6 +215,7 @@ struct RuntimeState {
 struct PlannedOpSpec {
     op_index: usize,
     action_kind: InstallOpAction,
+    is_disable_toggle: bool,
     content_kind: ContentKind,
     target: Option<Selection>,
     target_file: Option<File>,
@@ -237,6 +254,8 @@ struct PreparedTransaction {
     lockfile_backup_rel_path: Option<String>,
     lockfile_backup_sha256: Option<String>,
     local_entry: Option<LockfileEntry>,
+    migration: Option<ProfileMigrationTarget>,
+    migration_backup_id: Option<Uuid>,
 }
 
 struct PinnedCacheGuard {
@@ -734,14 +753,49 @@ impl InstallEngine {
         }
 
         let env = request.plan.environment();
-        if profile.game_version != env.game_version.0.as_str()
-            || profile_loader_to_provider_loader(profile.loader) != env.loader
-            || profile.loader_version != env.loader_version
+        let (migration_target, migration_backup_id, migration_backup_bytes) = if let Some(ref mig) =
+            request.context.migration
         {
-            return Err(AppError::new(ErrorCode::PlanStale, OP));
-        }
+            if mig.target_loader == ProfileLoader::Vanilla && mig.target_loader_version.is_some() {
+                return Err(AppError::invalid_request(OP));
+            }
+            if mig.source_game_version == mig.target_game_version
+                && mig.source_loader == mig.target_loader
+                && mig.source_loader_version == mig.target_loader_version
+            {
+                return Err(AppError::invalid_request(OP));
+            }
+            if profile.game_version != mig.source_game_version
+                || profile.loader != mig.source_loader
+                || profile.loader_version != mig.source_loader_version
+            {
+                return Err(AppError::new(ErrorCode::PlanStale, OP));
+            }
+            if env.game_version.0.as_str() != mig.target_game_version
+                || env.loader != profile_loader_to_provider_loader(mig.target_loader)
+                || env.loader_version != mig.target_loader_version
+            {
+                return Err(AppError::new(ErrorCode::PlanStale, OP));
+            }
+            let paths = self.0.storage.paths().clone();
+            let pid = profile_id;
+            let est = tauri::async_runtime::spawn_blocking(move || {
+                paths.estimate_migration_backup_bytes(pid)
+            })
+            .await
+            .map_err(|_| AppError::new(ErrorCode::InstallStorageFailed, OP))??;
+            (Some(mig.clone()), Some(Uuid::new_v4()), est)
+        } else {
+            if profile.game_version != env.game_version.0.as_str()
+                || profile_loader_to_provider_loader(profile.loader) != env.loader
+                || profile.loader_version != env.loader_version
+            {
+                return Err(AppError::new(ErrorCode::PlanStale, OP));
+            }
+            (None, None, 0)
+        };
 
-        if request.plan.actions().is_empty()
+        if (request.plan.actions().is_empty() && migration_target.is_none())
             || request.plan.actions().len() > modhub::install::MAX_INSTALL_OPS
         {
             return Err(AppError::new(ErrorCode::InvalidRequest, OP));
@@ -760,8 +814,14 @@ impl InstallEngine {
             .build_and_validate_ops(&request.plan, &request.context, &resolved)
             .await?;
 
-        self.check_pre_download_disk_budget(&ops, backup_bytes, staging_bytes, download_bytes_opt)
-            .await?;
+        let total_backup_bytes = backup_bytes.saturating_add(migration_backup_bytes);
+        self.check_pre_download_disk_budget(
+            &ops,
+            total_backup_bytes,
+            staging_bytes,
+            download_bytes_opt,
+        )
+        .await?;
 
         let prepared = PreparedTransaction {
             tx_id,
@@ -772,12 +832,14 @@ impl InstallEngine {
             ops,
             counts,
             total_download_bytes: download_bytes_opt,
-            backup_bytes,
+            backup_bytes: total_backup_bytes,
             staging_bytes,
             lockfile_had_previous: false,
             lockfile_backup_rel_path: None,
             lockfile_backup_sha256: None,
             local_entry: None,
+            migration: migration_target,
+            migration_backup_id,
         };
         self.create_journal(
             &prepared,
@@ -889,7 +951,24 @@ impl InstallEngine {
             datapack_world,
             ops: new_ops,
         };
-        self.0.storage.install().create_transaction(&new_tx).await?;
+        let migration = prepared
+            .migration
+            .as_ref()
+            .zip(prepared.migration_backup_id)
+            .map(|(mig, backup_id)| NewTransactionMigration {
+                backup_id,
+                source_game_version: mig.source_game_version.clone(),
+                source_loader: mig.source_loader,
+                source_loader_version: mig.source_loader_version.clone(),
+                target_game_version: mig.target_game_version.clone(),
+                target_loader: mig.target_loader,
+                target_loader_version: mig.target_loader_version.clone(),
+            });
+        self.0
+            .storage
+            .install()
+            .create_transaction_with_migration(&new_tx, migration.as_ref())
+            .await?;
 
         #[cfg(test)]
         self.0
@@ -990,15 +1069,8 @@ impl InstallEngine {
         let mut any_unknown_size = false;
 
         for (op_index, action) in plan.actions().iter().enumerate() {
-            let action_kind = map_action_kind(&action.kind)?;
-            match action_kind {
-                InstallOpAction::Install => counts.install += 1,
-                InstallOpAction::Keep => counts.keep += 1,
-                InstallOpAction::Upgrade => counts.upgrade += 1,
-                InstallOpAction::Downgrade => counts.downgrade += 1,
-                InstallOpAction::Replace => counts.replace += 1,
-                InstallOpAction::Remove => counts.remove += 1,
-            }
+            let mut action_kind = map_action_kind(&action.kind)?;
+            let mut is_disable_toggle = false;
 
             let installed_entry = if let Some(ref inst) = action.installed {
                 let entry = snapshot_by_key
@@ -1012,6 +1084,20 @@ impl InstallEngine {
                 if !entry.present_on_disk {
                     return Err(AppError::new(ErrorCode::PlanStale, OP));
                 }
+                if action_kind == InstallOpAction::Remove
+                    && context.disable_entry_keys.contains(&entry.key)
+                {
+                    if !entry.enabled
+                        || entry.content_kind != ContentKind::Mod
+                        || entry
+                            .relative_path
+                            .ends_with(modhub::lockfile::DISABLED_SUFFIX)
+                    {
+                        return Err(AppError::new(ErrorCode::InvalidRequest, OP));
+                    }
+                    action_kind = InstallOpAction::Replace;
+                    is_disable_toggle = true;
+                }
                 if action_kind.needs_backup() {
                     backup_bytes = backup_bytes.saturating_add(entry.size_bytes.unwrap_or(0));
                 }
@@ -1023,6 +1109,15 @@ impl InstallEngine {
                 None
             };
 
+            match action_kind {
+                InstallOpAction::Install => counts.install += 1,
+                InstallOpAction::Keep => counts.keep += 1,
+                InstallOpAction::Upgrade => counts.upgrade += 1,
+                InstallOpAction::Downgrade => counts.downgrade += 1,
+                InstallOpAction::Replace => counts.replace += 1,
+                InstallOpAction::Remove => counts.remove += 1,
+            }
+
             let (
                 target,
                 target_file,
@@ -1030,7 +1125,55 @@ impl InstallEngine {
                 expected_hashes,
                 content_kind,
                 target_rel_path,
-            ) = if action_kind.needs_artifact() {
+            ) = if is_disable_toggle {
+                let entry = installed_entry
+                    .as_ref()
+                    .ok_or_else(|| AppError::new(ErrorCode::InvalidRequest, OP))?;
+                let target_rel = format!(
+                    "{}{}",
+                    entry.relative_path,
+                    modhub::lockfile::DISABLED_SUFFIX
+                );
+                let folded = target_rel.to_lowercase();
+                if !seen_target_paths.insert(folded) {
+                    return Err(AppError::new(ErrorCode::InstallConflict, OP));
+                }
+                let paths = self.0.storage.paths().clone();
+                let pid = resolved.profile.id;
+                let rel_clone = target_rel.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    paths.check_game_target_safety_and_collision(pid, &rel_clone, None)
+                })
+                .await
+                .map_err(|_| AppError::new(ErrorCode::InstallStorageFailed, OP))??;
+                if let Some(size) = entry.size_bytes {
+                    staging_bytes = staging_bytes.saturating_add(size);
+                } else {
+                    staging_bytes =
+                        staging_bytes.saturating_add(self.0.config.unknown_artifact_estimate_bytes);
+                }
+                let expected_hashes = ExpectedHashes {
+                    sha256: entry.actual_sha256.clone(),
+                    sha1: None,
+                    sha512: None,
+                };
+                let selection = match (&entry.project, &entry.version, &entry.file) {
+                    (Some(p), Some(v), Some(f)) => Some(Selection {
+                        project: p.clone(),
+                        version: v.clone(),
+                        file: Some(f.clone()),
+                    }),
+                    _ => None,
+                };
+                (
+                    selection,
+                    None,
+                    Some(entry.provenance.clone()),
+                    expected_hashes,
+                    entry.content_kind.clone(),
+                    Some(target_rel),
+                )
+            } else if action_kind.needs_artifact() {
                 let target = action
                     .target
                     .clone()
@@ -1122,13 +1265,21 @@ impl InstallEngine {
             let explicit =
                 action.selected_by_user || installed_entry.as_ref().is_some_and(|e| e.explicit);
 
+            let target_version_number = if is_disable_toggle {
+                installed_entry
+                    .as_ref()
+                    .and_then(|e| e.version_number.clone())
+            } else {
+                action.target_version_number.clone()
+            };
             ops.push(PlannedOpSpec {
                 op_index,
                 action_kind,
+                is_disable_toggle,
                 content_kind,
                 target,
                 target_file,
-                target_version_number: action.target_version_number.clone(),
+                target_version_number,
                 target_provenance,
                 installed_entry,
                 explicit,
@@ -1162,7 +1313,7 @@ impl InstallEngine {
         let download_store = self.0.storage.downloads();
         let mut download_bytes_needed = 0u64;
         for op in ops {
-            if !op.action_kind.needs_artifact() {
+            if !op.action_kind.needs_artifact() || op.is_disable_toggle {
                 continue;
             }
             let cached = if op.expected_hashes.has_any() {
@@ -1240,6 +1391,66 @@ impl InstallEngine {
         for (step_idx, op) in artifact_ops.into_iter().enumerate() {
             if cancel.is_cancelled() {
                 return Err((AppError::new(ErrorCode::ProviderCancelled, OP), None));
+            }
+            if op.is_disable_toggle {
+                let source_rel = op
+                    .source_rel_path
+                    .clone()
+                    .ok_or_else(|| (AppError::new(ErrorCode::InvalidRequest, OP), None))?;
+                let exp_size = op.installed_entry.as_ref().and_then(|e| e.size_bytes);
+                let paths = self.0.storage.paths().clone();
+                let pid = prepared.profile.id;
+                let hash_cancel = cancel.clone();
+                let (actual_size, actual_sha256, actual_sha1, actual_sha512) =
+                    tauri::async_runtime::spawn_blocking(move || {
+                        let mut file = paths.open_profile_content_file(pid, &source_rel)?;
+                        compute_file_hashes_bounded(
+                            &mut file,
+                            exp_size.unwrap_or(u64::MAX),
+                            Some(&hash_cancel),
+                        )
+                    })
+                    .await
+                    .map_err(|_| (AppError::new(ErrorCode::LocalReadFailed, OP), None))?
+                    .map_err(|e| (e, None))?;
+                if !op
+                    .expected_hashes
+                    .matches_actual(&actual_sha256, &actual_sha1, &actual_sha512)
+                    || exp_size.is_some_and(|exp| exp != actual_size)
+                {
+                    return Err((
+                        AppError::new(ErrorCode::PlanStale, OP),
+                        Some(InstallBlockedReason::PlanStale),
+                    ));
+                }
+                integrity_summary.record(IntegrityLevel::LocalFingerprintOnly);
+                store
+                    .record_op_artifact_ready(
+                        prepared.tx_id,
+                        op.op_index,
+                        OpArtifactReady {
+                            download_id: None,
+                            actual_size,
+                            actual_sha256: &actual_sha256,
+                            actual_sha1: &actual_sha1,
+                            actual_sha512: &actual_sha512,
+                            integrity_level: IntegrityLevel::LocalFingerprintOnly,
+                        },
+                    )
+                    .await
+                    .map_err(|e| (e, None))?;
+                acquired.insert(
+                    op.op_index,
+                    AcquiredArtifact {
+                        download_id: None,
+                        sha256: actual_sha256,
+                        sha1: actual_sha1,
+                        sha512: actual_sha512,
+                        size_bytes: actual_size,
+                        integrity_level: IntegrityLevel::LocalFingerprintOnly,
+                    },
+                );
+                continue;
             }
             let target = op
                 .target
@@ -1528,30 +1739,53 @@ impl InstallEngine {
             let pid = prepared.profile.id;
             let target_clone = target_rel.clone();
             let src_clone = op.source_rel_path.clone();
+            let is_disable_toggle = op.is_disable_toggle;
             tauri::async_runtime::spawn_blocking(move || {
                 paths.check_game_target_safety_and_collision(
                     pid,
                     &target_clone,
-                    src_clone.as_deref(),
+                    if is_disable_toggle {
+                        None
+                    } else {
+                        src_clone.as_deref()
+                    },
                 )
             })
             .await
             .map_err(|_| (AppError::new(ErrorCode::InstallStorageFailed, OP), None))?
             .map_err(|e| (e, None))?;
 
-            let expected_size = op.target_file.as_ref().and_then(|f| f.size_bytes);
-            let mut cached_file = self
-                .0
-                .downloads
-                .read_verified_cached_artifact(&art.sha256, &op.expected_hashes, expected_size)
+            let (expected_size, mut source_file) = if op.is_disable_toggle {
+                let source_rel = op
+                    .source_rel_path
+                    .clone()
+                    .ok_or_else(|| (AppError::new(ErrorCode::InvalidRequest, OP), None))?;
+                let exp_size = op.installed_entry.as_ref().and_then(|e| e.size_bytes);
+                let paths = self.0.storage.paths().clone();
+                let pid = prepared.profile.id;
+                let f = tauri::async_runtime::spawn_blocking(move || {
+                    paths.open_profile_content_file(pid, &source_rel)
+                })
                 .await
-                .map_err(|e| (e, None))?
-                .ok_or_else(|| {
-                    (
-                        AppError::new(ErrorCode::HashMismatch, OP),
-                        Some(InstallBlockedReason::HashMismatch),
-                    )
-                })?;
+                .map_err(|_| (AppError::new(ErrorCode::LocalReadFailed, OP), None))?
+                .map_err(|e| (e, None))?;
+                (exp_size, f)
+            } else {
+                let expected_size = op.target_file.as_ref().and_then(|f| f.size_bytes);
+                let cached_file = self
+                    .0
+                    .downloads
+                    .read_verified_cached_artifact(&art.sha256, &op.expected_hashes, expected_size)
+                    .await
+                    .map_err(|e| (e, None))?
+                    .ok_or_else(|| {
+                        (
+                            AppError::new(ErrorCode::HashMismatch, OP),
+                            Some(InstallBlockedReason::HashMismatch),
+                        )
+                    })?;
+                (expected_size, cached_file)
+            };
 
             let paths = self.0.storage.paths().clone();
             let tx_id = prepared.tx_id;
@@ -1564,7 +1798,7 @@ impl InstallEngine {
                     pid,
                     tx_id,
                     op_idx,
-                    &mut cached_file,
+                    &mut source_file,
                     expected_size,
                     &exp_sha,
                     &limits,
@@ -1636,6 +1870,63 @@ impl InstallEngine {
             prepared.lockfile_backup_sha256 = Some(lb.sha256.clone());
             store
                 .record_lockfile_backup(prepared.tx_id, true, Some(&lb.rel_path), Some(&lb.sha256))
+                .await
+                .map_err(|e| (e, None))?;
+        }
+
+        if let (Some(mig), Some(backup_id)) =
+            (prepared.migration.as_ref(), prepared.migration_backup_id)
+        {
+            let paths = self.0.storage.paths().clone();
+            let pid = prepared.profile.id;
+            let source_rev = prepared.source_revision;
+            let created_at = now_utc_iso();
+            let src_env = BackupEnvironment {
+                game_version: mig.source_game_version.clone(),
+                loader: mig.source_loader,
+                loader_version: mig.source_loader_version.clone(),
+            };
+            let dst_env = Some(BackupEnvironment {
+                game_version: mig.target_game_version.clone(),
+                loader: mig.target_loader,
+                loader_version: mig.target_loader_version.clone(),
+            });
+            let created_backup = tauri::async_runtime::spawn_blocking(move || {
+                paths.create_profile_safety_backup(
+                    pid,
+                    backup_id,
+                    source_rev,
+                    "profile_migration",
+                    &created_at,
+                    src_env,
+                    dst_env,
+                )
+            })
+            .await
+            .map_err(|_| (AppError::new(ErrorCode::InstallStorageFailed, OP), None))?
+            .map_err(|e| (e, None))?;
+
+            store
+                .record_migration_backup(
+                    prepared.tx_id,
+                    &NewProfileBackup {
+                        id: created_backup.backup_id,
+                        profile_id: prepared.profile.id,
+                        tx_id: Some(prepared.tx_id),
+                        profile_revision: prepared.source_revision,
+                        reason: "profile_migration",
+                        source_game_version: &mig.source_game_version,
+                        source_loader: mig.source_loader,
+                        source_loader_version: mig.source_loader_version.as_deref(),
+                        target_game_version: Some(&mig.target_game_version),
+                        target_loader: Some(mig.target_loader),
+                        target_loader_version: mig.target_loader_version.as_deref(),
+                        manifest_rel_path: &created_backup.manifest_rel_path,
+                        manifest_sha256: &created_backup.manifest_sha256,
+                        file_count: created_backup.file_count,
+                        total_bytes: created_backup.total_bytes,
+                    },
+                )
                 .await
                 .map_err(|e| (e, None))?;
         }
@@ -2049,14 +2340,29 @@ impl InstallEngine {
                 .await
                 .map_err(|_| AppError::new(ErrorCode::InstallStorageFailed, OP))??;
 
+        let (target_game_version, target_loader, target_loader_version) =
+            if let Some(ref mig) = prepared.migration {
+                (
+                    mig.target_game_version.clone(),
+                    mig.target_loader,
+                    mig.target_loader_version.clone(),
+                )
+            } else {
+                (
+                    prepared.profile.game_version.clone(),
+                    prepared.profile.loader,
+                    prepared.profile.loader_version.clone(),
+                )
+            };
+
         let mut lockfile = match read_res {
             crate::app_paths::LockfileReadBytes::Missing => ProfileLockfile {
                 schema_version: LOCKFILE_SCHEMA_VERSION,
                 profile_id: prepared.profile.id,
                 profile_revision: prepared.target_revision,
-                game_version: prepared.profile.game_version.clone(),
-                loader: prepared.profile.loader,
-                loader_version: prepared.profile.loader_version.clone(),
+                game_version: target_game_version,
+                loader: target_loader,
+                loader_version: target_loader_version,
                 generated_at: now_utc_iso(),
                 entries: Vec::new(),
             },
@@ -2066,6 +2372,9 @@ impl InstallEngine {
                 match parse_lockfile_str(raw, prepared.profile.id) {
                     LockfileLoadOutcome::Valid(mut lf) => {
                         lf.profile_revision = prepared.target_revision;
+                        lf.game_version = target_game_version;
+                        lf.loader = target_loader;
+                        lf.loader_version = target_loader_version;
                         lf.generated_at = now_utc_iso();
                         lf
                     }
@@ -2079,7 +2388,23 @@ impl InstallEngine {
         };
 
         let mut removed_entry_ids: HashSet<String> = HashSet::new();
+        let mut disabled_updates: BTreeMap<String, (String, String)> = BTreeMap::new();
         for op in &prepared.ops {
+            if op.is_disable_toggle {
+                if let (Some(installed), Some(target_rel)) =
+                    (&op.installed_entry, &op.target_rel_path)
+                    && installed.in_lockfile
+                {
+                    let target_filename = target_rel
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or(target_rel)
+                        .to_owned();
+                    disabled_updates
+                        .insert(installed.key.clone(), (target_rel.clone(), target_filename));
+                }
+                continue;
+            }
             if matches!(
                 op.action_kind,
                 InstallOpAction::Remove
@@ -2094,10 +2419,17 @@ impl InstallEngine {
         lockfile
             .entries
             .retain(|e| !removed_entry_ids.contains(&e.entry_id));
+        for entry in &mut lockfile.entries {
+            if let Some((target_rel, target_filename)) = disabled_updates.get(&entry.entry_id) {
+                entry.enabled = false;
+                entry.relative_path = target_rel.clone();
+                entry.filename = target_filename.clone();
+            }
+        }
 
         let now_str = now_utc_iso();
         for op in &prepared.ops {
-            if !op.action_kind.needs_artifact() {
+            if !op.action_kind.needs_artifact() || op.is_disable_toggle {
                 continue;
             }
             if let Some(ref entry) = prepared.local_entry {
@@ -2473,11 +2805,33 @@ fn compute_live_freshness(
     resolved: &ResolvedProfileSnapshot,
 ) -> Result<modhub::dependencies::resolver::preview::FreshnessSnapshot, AppError> {
     const OP: &str = "verify_install_freshness";
-    let game_version = GameVersion(
-        ExternalKey::try_from(resolved.profile.game_version.clone())
-            .map_err(|_| AppError::new(ErrorCode::ProfileStorageFailed, OP))?,
-    );
-    let loader = profile_loader_to_provider_loader(resolved.profile.loader);
+    let (game_version, loader, loader_version) = if let Some(ref mig) = context.migration {
+        if resolved.profile.game_version != mig.source_game_version
+            || resolved.profile.loader != mig.source_loader
+            || resolved.profile.loader_version != mig.source_loader_version
+        {
+            return Err(AppError::new(ErrorCode::PlanStale, OP));
+        }
+        let gv = GameVersion(
+            ExternalKey::try_from(mig.target_game_version.clone())
+                .map_err(|_| AppError::new(ErrorCode::InvalidRequest, OP))?,
+        );
+        (
+            gv,
+            profile_loader_to_provider_loader(mig.target_loader),
+            mig.target_loader_version.clone(),
+        )
+    } else {
+        let gv = GameVersion(
+            ExternalKey::try_from(resolved.profile.game_version.clone())
+                .map_err(|_| AppError::new(ErrorCode::ProfileStorageFailed, OP))?,
+        );
+        (
+            gv,
+            profile_loader_to_provider_loader(resolved.profile.loader),
+            resolved.profile.loader_version.clone(),
+        )
+    };
     let mut observations = context.extra_observations.clone();
     observations.extend(resolved.local_observations.iter().cloned());
 
@@ -2514,7 +2868,7 @@ fn compute_live_freshness(
     }
 
     let inputs = Inputs {
-        loader_version: resolved.profile.loader_version.clone(),
+        loader_version,
         java_version: plan.environment().java_version.clone(),
         side: plan.environment().side,
         installed: &[],

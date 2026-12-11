@@ -22,7 +22,9 @@ use modhub::{
 
 use crate::{
     app_paths::{LockfileReadBytes, install::InspectedFileState},
-    storage::install::{InstallOpRecord, InstallTransactionRecord, JournalInspectItem},
+    storage::install::{
+        InstallOpRecord, InstallTransactionRecord, JournalInspectItem, TransactionMigrationRecord,
+    },
 };
 
 #[cfg(test)]
@@ -320,15 +322,19 @@ impl InstallEngine {
             .fault_injector
             .check(FaultPoint::BeforeRecoveryDecision)?;
 
-        let observed = self.inspect_actual_tx_state(profile_id, &tx, &ops).await?;
-        let decision = self.evaluate_recovery_decision(&profile, &tx, &ops, &observed);
+        let migration = store.get_transaction_migration(tx.id).await?;
+        let observed = self
+            .inspect_actual_tx_state(profile_id, &tx, &ops, migration.is_some())
+            .await?;
+        let decision =
+            self.evaluate_recovery_decision(&profile, &tx, &ops, migration.as_ref(), &observed);
 
         let view = match decision {
             RecoveryDecision::CleanupCompleted => {
                 self.execute_cleanup_completed(&profile, &tx).await?
             }
             RecoveryDecision::RollForward => {
-                self.execute_rollforward_recovery(&profile, &tx, &ops)
+                self.execute_rollforward_recovery(&profile, &tx, &ops, migration.as_ref())
                     .await?
             }
             RecoveryDecision::Rollback {
@@ -340,6 +346,7 @@ impl InstallEngine {
                     &profile,
                     &tx,
                     &ops,
+                    migration.is_some(),
                     restore_lockfile,
                     &restore_ops,
                     &remove_targets,
@@ -485,6 +492,7 @@ impl InstallEngine {
         profile_id: ProfileId,
         tx: &InstallTransactionRecord,
         ops: &[InstallOpRecord],
+        is_migration: bool,
     ) -> Result<ObservedTxState, AppError> {
         let paths = self.0.storage.paths().clone();
         let tx_id = tx.id;
@@ -604,7 +612,8 @@ impl InstallEngine {
                     },
                 };
 
-                let local_conflict = op.is_local_content()
+                let local_conflict = !is_migration
+                    && op.is_local_content()
                     && !finalized
                     && (matches!(target_file, Some(ObservedGameFile::Present { .. }))
                         && op.target_rel_path.as_deref().is_some_and(|target| {
@@ -644,6 +653,7 @@ impl InstallEngine {
         profile: &Profile,
         tx: &InstallTransactionRecord,
         ops: &[InstallOpRecord],
+        migration: Option<&TransactionMigrationRecord>,
         observed: &ObservedTxState,
     ) -> RecoveryDecision {
         let mut diagnostics = Vec::new();
@@ -679,13 +689,19 @@ impl InstallEngine {
         if tx.state == InstallTransactionState::Completed
             && tx.commit_stage == CommitStage::Finalized
         {
+            let env_matches = migration.is_none_or(|mig| {
+                profile.game_version == mig.target_game_version
+                    && profile.loader == mig.target_loader
+                    && profile.loader_version == mig.target_loader_version
+            });
             if profile.revision == tx.target_revision
                 && profile.state == ProfileState::Ready
-                && verify_target_consistency(tx, ops, observed).is_empty()
+                && env_matches
+                && verify_target_consistency(tx, ops, migration, observed).is_empty()
             {
                 return RecoveryDecision::CleanupCompleted;
             }
-            let diags = verify_target_consistency(tx, ops, observed);
+            let diags = verify_target_consistency(tx, ops, migration, observed);
             return RecoveryDecision::NeedsRepair(if diags.is_empty() {
                 vec![RecoveryDiagnosticCode::AmbiguousCommitState]
             } else {
@@ -710,7 +726,7 @@ impl InstallEngine {
                         | CommitStage::Finalized
                 ))
         {
-            let diags = verify_target_consistency(tx, ops, observed);
+            let diags = verify_target_consistency(tx, ops, migration, observed);
             if diags.is_empty()
                 && (profile.revision == tx.target_revision
                     || (profile.revision == tx.source_revision
@@ -994,6 +1010,7 @@ impl InstallEngine {
         profile: &Profile,
         tx: &InstallTransactionRecord,
         ops: &[InstallOpRecord],
+        migration: Option<&TransactionMigrationRecord>,
     ) -> Result<ProfileRecoveryView, AppError> {
         let store = self.0.storage.install();
         let pid = profile.id;
@@ -1057,10 +1074,18 @@ impl InstallEngine {
 
         // Re-verify complete consistency BEFORE finalizing `completed` and removing backups/staging.
         let post_profile = self.0.storage.profiles().get(pid.as_uuid()).await?;
-        let post_obs = self.inspect_actual_tx_state(pid, tx, ops).await?;
-        let post_diags = verify_target_consistency(tx, ops, &post_obs);
+        let post_obs = self
+            .inspect_actual_tx_state(pid, tx, ops, migration.is_some())
+            .await?;
+        let post_diags = verify_target_consistency(tx, ops, migration, &post_obs);
+        let env_matches = migration.is_none_or(|mig| {
+            post_profile.game_version == mig.target_game_version
+                && post_profile.loader == mig.target_loader
+                && post_profile.loader_version == mig.target_loader_version
+        });
         if post_profile.revision != tx.target_revision
             || post_profile.state != ProfileState::Ready
+            || !env_matches
             || !post_diags.is_empty()
         {
             let _ = store
@@ -1114,11 +1139,13 @@ impl InstallEngine {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn execute_rollback_recovery(
         &self,
         profile: &Profile,
         tx: &InstallTransactionRecord,
         ops: &[InstallOpRecord],
+        is_migration: bool,
         restore_lockfile: bool,
         restore_ops: &[usize],
         remove_targets: &[usize],
@@ -1307,7 +1334,9 @@ impl InstallEngine {
         }
 
         // Re-verify pre-transaction FS + lockfile consistency before finalizing rollback!
-        let post_obs = self.inspect_actual_tx_state(pid, tx, ops).await?;
+        let post_obs = self
+            .inspect_actual_tx_state(pid, tx, ops, is_migration)
+            .await?;
         let post_diags = verify_source_consistency(tx, ops, &post_obs);
         if !post_diags.is_empty() {
             let _ = store
@@ -1492,12 +1521,20 @@ fn inspect_game_rel(
 fn verify_target_consistency(
     tx: &InstallTransactionRecord,
     ops: &[InstallOpRecord],
+    migration: Option<&TransactionMigrationRecord>,
     observed: &ObservedTxState,
 ) -> Vec<RecoveryDiagnosticCode> {
     let mut diagnostics = Vec::new();
     let lockfile = match &observed.lockfile {
         ObservedLockfile::Valid(lf) => {
             if lf.profile_revision != tx.target_revision {
+                diagnostics.push(RecoveryDiagnosticCode::LockfileRevisionMismatch);
+            }
+            if let Some(mig) = migration
+                && (lf.game_version != mig.target_game_version
+                    || lf.loader != mig.target_loader
+                    || lf.loader_version != mig.target_loader_version)
+            {
                 diagnostics.push(RecoveryDiagnosticCode::LockfileRevisionMismatch);
             }
             Some(lf)
@@ -1554,24 +1591,34 @@ fn verify_target_consistency(
             if let Some(lf) = lockfile {
                 let target_rel = op.target_rel_path.as_deref().unwrap_or("");
                 let exp_sha = op.actual_sha256.as_deref().unwrap_or("");
-                let has_entry = lf.entries.iter().any(|entry| {
-                    entry.relative_path == target_rel
-                        && entry
-                            .hashes
-                            .sha256
-                            .as_deref()
-                            .is_some_and(|h| h.eq_ignore_ascii_case(exp_sha))
-                        && entry.project == op.target_project
-                        && entry.version == op.target_version
-                        && entry.file == op.target_file_id
-                        && (!op.is_local_content() || match op.installed_entry_id.as_deref() {
-                            Some(expected) => entry.entry_id == expected,
-                            None => entry.origin
-                                == modhub::dependencies::resolver::preview::InstalledOrigin::Manual,
-                        })
-                });
-                if !has_entry {
-                    diagnostics.push(RecoveryDiagnosticCode::LockfileRevisionMismatch);
+                let is_migration_disable = migration.is_some() && op.is_disable_toggle();
+                let is_untracked_disable = is_migration_disable
+                    && op.installed_origin
+                        == Some(modhub::dependencies::resolver::preview::InstalledOrigin::Unknown);
+                if !is_untracked_disable {
+                    let has_entry = lf.entries.iter().any(|entry| {
+                        entry.relative_path == target_rel
+                            && entry
+                                .hashes
+                                .sha256
+                                .as_deref()
+                                .is_some_and(|h| h.eq_ignore_ascii_case(exp_sha))
+                            && entry.project == op.target_project
+                            && entry.version == op.target_version
+                            && entry.file == op.target_file_id
+                            && (!is_migration_disable || !entry.enabled)
+                            && (!(op.is_local_content() || is_migration_disable)
+                                || match op.installed_entry_id.as_deref() {
+                                    Some(expected) => entry.entry_id == expected,
+                                    None => {
+                                        entry.origin
+                                            == modhub::dependencies::resolver::preview::InstalledOrigin::Manual
+                                    }
+                                })
+                    });
+                    if !has_entry {
+                        diagnostics.push(RecoveryDiagnosticCode::LockfileRevisionMismatch);
+                    }
                 }
             }
         }

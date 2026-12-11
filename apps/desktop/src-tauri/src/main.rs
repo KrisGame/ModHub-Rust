@@ -15,6 +15,8 @@ mod profile_watcher;
 mod profiles_ipc;
 mod settings_ipc;
 mod storage;
+mod update_manager;
+mod updates_ipc;
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -69,7 +71,14 @@ fn with_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builde
         profiles_ipc::clone_profile,
         profiles_ipc::archive_profile,
         profiles_ipc::restore_profile,
-        profiles_ipc::delete_profile
+        profiles_ipc::delete_profile,
+        updates_ipc::check_profile_updates,
+        updates_ipc::plan_profile_updates,
+        updates_ipc::apply_profile_updates,
+        updates_ipc::preview_profile_migration,
+        updates_ipc::apply_profile_migration,
+        updates_ipc::cancel_profile_plan,
+        updates_ipc::list_profile_backups
     ])
 }
 
@@ -201,6 +210,7 @@ fn main() {
             app.manage(jobs);
             app.manage(catalog::Catalog::new(None));
             app.manage(preview::PreviewService::new());
+            app.manage(update_manager::UpdateService::new());
             app.manage(Shutdown {
                 phase: AtomicU8::new(0),
                 job_events,
@@ -239,6 +249,7 @@ fn main() {
                     }
                     app.state::<preview::PreviewService>()
                         .shutdown(app.state::<JobManager>().inner());
+                    app.state::<update_manager::UpdateService>().shutdown();
                     app.state::<catalog::Catalog>().shutdown().await;
                     drain_jobs_and_close_storage(
                         app.state::<JobManager>().inner(),

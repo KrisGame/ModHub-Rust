@@ -358,6 +358,74 @@ export const en = {
   "install.lock.needs_repair":
     "Profile requires repair before new modifications or launch.",
   "install.lock.busy": "Profile is temporarily busy with another operation.",
+  "updates.status.update_available": "Update available",
+  "updates.status.up_to_date": "Up to date",
+  "updates.status.pinned": "Pinned",
+  "updates.status.manual_file": "Manual file",
+  "updates.status.locally_modified": "Locally modified",
+  "updates.status.untracked": "Untracked file",
+  "updates.status.incompatible": "Incompatible",
+  "updates.status.manual_route": "Manual download required",
+  "updates.status.indeterminate": "Version comparison indeterminate",
+  "updates.status.metadata_unavailable": "Metadata unavailable",
+  "updates.status.unknown_origin": "Unknown origin",
+  "updates.status.disabled": "Disabled",
+  "updates.block.pinned_version":
+    "Version is pinned; automatic replacement is disabled.",
+  "updates.block.pinned_file":
+    "Exact file is pinned; automatic replacement is disabled.",
+  "updates.block.manual_file":
+    "Manual file requires explicit confirmation before replacing.",
+  "updates.block.locally_modified":
+    "Locally modified file cannot be replaced automatically.",
+  "updates.block.untracked_file":
+    "File outside lockfile requires manual confirmation.",
+  "updates.block.unknown_origin":
+    "Origin is unknown; automatic updates are unavailable.",
+  "updates.block.disabled_file":
+    "Disabled file is excluded from automatic updates.",
+  "updates.block.indeterminate_version_order":
+    "Version order could not be determined reliably.",
+  "updates.block.no_compatible_version":
+    "No compatible version is available for this profile.",
+  "updates.block.manual_download_required":
+    "Update is only available via official site download.",
+  "updates.block.metadata_unavailable":
+    "Source metadata is currently unavailable.",
+  "updates.block.source_excluded":
+    "Source is excluded by profile update policy.",
+  "updates.block.dependency_conflict":
+    "Update conflicts with another mod or dependency.",
+  "updates.block.reverse_dependency_conflict":
+    "Other installed mods require the current version.",
+  "updates.block.profile_busy":
+    "Profile is locked by another active operation.",
+  "updates.block.profile_needs_repair":
+    "Profile requires repair before applying updates.",
+  "migration.status.keep": "Keep current file",
+  "migration.status.upgrade": "Update for target",
+  "migration.status.downgrade": "Downgrade for target",
+  "migration.status.replace": "Replace for target",
+  "migration.status.replace_with_alternative": "Verified alternative",
+  "migration.status.manual_route": "Manual download required",
+  "migration.status.manual_resolution": "Manual decision required",
+  "migration.status.disabled": "Disable during migration",
+  "migration.status.removed": "Remove during migration",
+  "migration.status.disabled_preserved": "Disabled file preserved",
+  "migration.status.missing": "Missing on disk",
+  "migration.world_safety.preserved":
+    "Worlds and configs are backed up and preserved without conversion.",
+  "migration.world_safety.not_guaranteed":
+    "Mod compatibility does not guarantee world save compatibility.",
+  "activity.install.preparing": "Preparing update or migration…",
+  "activity.install.downloading": "Downloading artifacts…",
+  "activity.install.verifying": "Verifying integrity and plan…",
+  "activity.install.backing_up": "Creating safety backup…",
+  "activity.install.installing": "Applying files…",
+  "activity.install.committing": "Committing profile state…",
+  "activity.install.completed": "Operation completed",
+  "activity.install.cancelled": "Operation cancelled",
+  "activity.install.failed": "Operation failed",
   "error.ui_failure": "Could not display this content.",
 } as const;
 
@@ -725,5 +793,70 @@ export const ru = {
   "install.lock.needs_repair":
     "Профиль требует ремонта перед изменениями и запуском.",
   "install.lock.busy": "Профиль занят другой операцией.",
+  "updates.status.update_available": "Доступно обновление",
+  "updates.status.up_to_date": "Актуальная версия",
+  "updates.status.pinned": "Закреплено",
+  "updates.status.manual_file": "Ручной файл",
+  "updates.status.locally_modified": "Изменён локально",
+  "updates.status.untracked": "Вне lockfile",
+  "updates.status.incompatible": "Несовместимая версия",
+  "updates.status.manual_route": "Требуется ручное скачивание",
+  "updates.status.indeterminate": "Сравнение версий не определено",
+  "updates.status.metadata_unavailable": "Метаданные недоступны",
+  "updates.status.unknown_origin": "Неизвестное происхождение",
+  "updates.status.disabled": "Отключено",
+  "updates.block.pinned_version":
+    "Версия закреплена; автоматическая замена отключена.",
+  "updates.block.pinned_file":
+    "Файл закреплён; автоматическая замена отключена.",
+  "updates.block.manual_file":
+    "Ручной файл требует явного подтверждения перед заменой.",
+  "updates.block.locally_modified":
+    "Локально изменённый файл не заменяется автоматически.",
+  "updates.block.untracked_file":
+    "Файл вне lockfile требует ручного подтверждения.",
+  "updates.block.unknown_origin":
+    "Происхождение неизвестно; автообновление недоступно.",
+  "updates.block.disabled_file": "Отключённый файл исключён из автообновления.",
+  "updates.block.indeterminate_version_order":
+    "Порядок версий не удалось определить достоверно.",
+  "updates.block.no_compatible_version":
+    "Нет совместимой версии для текущего профиля.",
+  "updates.block.manual_download_required":
+    "Обновление доступно только для ручного скачивания на сайте источника.",
+  "updates.block.metadata_unavailable":
+    "Метаданные источника временно недоступны.",
+  "updates.block.source_excluded": "Источник исключён политикой профиля.",
+  "updates.block.dependency_conflict":
+    "Обновление конфликтует с другим модом или зависимостью.",
+  "updates.block.reverse_dependency_conflict":
+    "Другие установленные моды требуют текущую версию.",
+  "updates.block.profile_busy": "Профиль занят другой активной операцией.",
+  "updates.block.profile_needs_repair":
+    "Профиль требует ремонта перед применением обновлений.",
+  "migration.status.keep": "Сохранить текущий файл",
+  "migration.status.upgrade": "Обновить для целевой среды",
+  "migration.status.downgrade": "Понизить версию для целевой среды",
+  "migration.status.replace": "Заменить для целевой среды",
+  "migration.status.replace_with_alternative": "Проверенная альтернатива",
+  "migration.status.manual_route": "Требуется ручное скачивание",
+  "migration.status.manual_resolution": "Требуется ручное решение",
+  "migration.status.disabled": "Отключить при миграции",
+  "migration.status.removed": "Удалить при миграции",
+  "migration.status.disabled_preserved": "Отключённый файл сохранён",
+  "migration.status.missing": "Отсутствует на диске",
+  "migration.world_safety.preserved":
+    "Миры и конфигурации сохраняются с резервной копией без преобразования.",
+  "migration.world_safety.not_guaranteed":
+    "Совместимость модификаций не гарантирует совместимость сохранений мира.",
+  "activity.install.preparing": "Подготовка обновления или миграции…",
+  "activity.install.downloading": "Загрузка артефактов…",
+  "activity.install.verifying": "Проверка целостности и плана…",
+  "activity.install.backing_up": "Создание страховочной резервной копии…",
+  "activity.install.installing": "Применение файлов…",
+  "activity.install.committing": "Фиксация состояния профиля…",
+  "activity.install.completed": "Операция завершена",
+  "activity.install.cancelled": "Операция отменена",
+  "activity.install.failed": "Ошибка операции",
   "error.ui_failure": "Не удалось отобразить содержимое.",
 } satisfies Record<TranslationKey, string>;

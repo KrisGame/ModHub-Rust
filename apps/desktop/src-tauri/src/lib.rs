@@ -9,3 +9,4 @@ pub mod matching;
 pub mod profiles;
 pub mod providers;
 pub mod text;
+pub mod updates;

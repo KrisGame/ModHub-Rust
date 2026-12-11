@@ -193,6 +193,7 @@ impl InstallEngine {
             ops: vec![PlannedOpSpec {
                 op_index: 0,
                 action_kind: InstallOpAction::Replace,
+                is_disable_toggle: false,
                 content_kind: ContentKind::Mod,
                 target: entry.selection(),
                 target_file: None,
@@ -219,6 +220,8 @@ impl InstallEngine {
             lockfile_backup_rel_path: None,
             lockfile_backup_sha256: None,
             local_entry: Some(entry),
+            migration: None,
+            migration_backup_id: None,
         };
         self.apply_local_transaction(prepared, artifact, source, resolved, None, &cancel)
             .await
@@ -551,6 +554,7 @@ impl InstallEngine {
             ops: vec![PlannedOpSpec {
                 op_index: 0,
                 action_kind: InstallOpAction::Install,
+                is_disable_toggle: false,
                 content_kind: kind.clone(),
                 target: None,
                 target_file: None,
@@ -577,6 +581,8 @@ impl InstallEngine {
             lockfile_backup_rel_path: None,
             lockfile_backup_sha256: None,
             local_entry: Some(entry),
+            migration: None,
+            migration_backup_id: None,
         };
         let transaction = self
             .apply_local_transaction(

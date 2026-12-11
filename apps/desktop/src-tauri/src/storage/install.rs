@@ -13,8 +13,9 @@ use modhub::{
     },
     jobs::JobId,
     lockfile::LockfileProvenance,
-    profiles::{ProfileId, ProfileState},
+    profiles::{ProfileId, ProfileLoader, ProfileState},
     providers::{ContentKind, FileId, ProjectId, VersionId},
+    updates::ProfileBackupSummary,
 };
 use sqlx::{FromRow, SqlitePool};
 use uuid::Uuid;
@@ -367,6 +368,140 @@ pub(crate) struct NewInstallTransaction {
     pub(crate) ops: Vec<NewInstallOp>,
 }
 
+#[allow(dead_code)]
+#[derive(Clone, Debug)]
+pub(crate) struct TransactionMigrationRecord {
+    pub(crate) tx_id: InstallTransactionId,
+    pub(crate) backup_id: Uuid,
+    pub(crate) source_game_version: String,
+    pub(crate) source_loader: ProfileLoader,
+    pub(crate) source_loader_version: Option<String>,
+    pub(crate) target_game_version: String,
+    pub(crate) target_loader: ProfileLoader,
+    pub(crate) target_loader_version: Option<String>,
+    pub(crate) backup_manifest_rel_path: Option<String>,
+    pub(crate) backup_manifest_sha256: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct NewTransactionMigration {
+    pub(crate) backup_id: Uuid,
+    pub(crate) source_game_version: String,
+    pub(crate) source_loader: ProfileLoader,
+    pub(crate) source_loader_version: Option<String>,
+    pub(crate) target_game_version: String,
+    pub(crate) target_loader: ProfileLoader,
+    pub(crate) target_loader_version: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct NewProfileBackup<'a> {
+    pub(crate) id: Uuid,
+    pub(crate) profile_id: ProfileId,
+    pub(crate) tx_id: Option<InstallTransactionId>,
+    pub(crate) profile_revision: Uuid,
+    pub(crate) reason: &'a str,
+    pub(crate) source_game_version: &'a str,
+    pub(crate) source_loader: ProfileLoader,
+    pub(crate) source_loader_version: Option<&'a str>,
+    pub(crate) target_game_version: Option<&'a str>,
+    pub(crate) target_loader: Option<ProfileLoader>,
+    pub(crate) target_loader_version: Option<&'a str>,
+    pub(crate) manifest_rel_path: &'a str,
+    pub(crate) manifest_sha256: &'a str,
+    pub(crate) file_count: usize,
+    pub(crate) total_bytes: u64,
+}
+
+#[derive(Clone, Debug, FromRow)]
+struct MigrationRow {
+    tx_id: String,
+    backup_id: String,
+    source_game_version: String,
+    source_loader_family: String,
+    source_loader_version: Option<String>,
+    target_game_version: String,
+    target_loader_family: String,
+    target_loader_version: Option<String>,
+    backup_manifest_rel_path: Option<String>,
+    backup_manifest_sha256: Option<String>,
+}
+
+impl TryFrom<MigrationRow> for TransactionMigrationRecord {
+    type Error = AppError;
+
+    fn try_from(row: MigrationRow) -> Result<Self, Self::Error> {
+        let storage_err = || AppError::new(ErrorCode::InstallStorageFailed, "install_journal_read");
+        Ok(Self {
+            tx_id: InstallTransactionId::parse_str(&row.tx_id).map_err(|_| storage_err())?,
+            backup_id: Uuid::parse_str(&row.backup_id)
+                .ok()
+                .filter(|u| u.get_version() == Some(uuid::Version::Random))
+                .ok_or_else(storage_err)?,
+            source_game_version: row.source_game_version,
+            source_loader: ProfileLoader::parse_db(&row.source_loader_family)?,
+            source_loader_version: row.source_loader_version,
+            target_game_version: row.target_game_version,
+            target_loader: ProfileLoader::parse_db(&row.target_loader_family)?,
+            target_loader_version: row.target_loader_version,
+            backup_manifest_rel_path: row.backup_manifest_rel_path,
+            backup_manifest_sha256: row.backup_manifest_sha256,
+        })
+    }
+}
+
+#[derive(Clone, Debug, FromRow)]
+struct BackupRow {
+    id: String,
+    profile_id: String,
+    profile_revision: String,
+    reason: String,
+    source_game_version: String,
+    source_loader_family: String,
+    source_loader_version: Option<String>,
+    target_game_version: Option<String>,
+    target_loader_family: Option<String>,
+    target_loader_version: Option<String>,
+    file_count: i64,
+    total_bytes: i64,
+    created_at: String,
+}
+
+impl TryFrom<BackupRow> for ProfileBackupSummary {
+    type Error = AppError;
+
+    fn try_from(row: BackupRow) -> Result<Self, Self::Error> {
+        let storage_err = || AppError::new(ErrorCode::InstallStorageFailed, "profile_backup_read");
+        let backup_id = Uuid::parse_str(&row.id).map_err(|_| storage_err())?;
+        let profile_id = ProfileId::parse_str(&row.profile_id).map_err(|_| storage_err())?;
+        let profile_revision = Uuid::parse_str(&row.profile_revision).map_err(|_| storage_err())?;
+        let source_loader = ProfileLoader::parse_db(&row.source_loader_family)?;
+        let target_loader = row
+            .target_loader_family
+            .as_deref()
+            .map(ProfileLoader::parse_db)
+            .transpose()?;
+        let file_count = u64::try_from(row.file_count).map_err(|_| storage_err())?;
+        let total_bytes = u64::try_from(row.total_bytes).map_err(|_| storage_err())?;
+        Ok(Self {
+            backup_id,
+            profile_id,
+            profile_revision,
+            reason: row.reason,
+            source_game_version: row.source_game_version,
+            source_loader,
+            source_loader_version: row.source_loader_version,
+            target_game_version: row.target_game_version,
+            target_loader,
+            target_loader_version: row.target_loader_version,
+            file_count,
+            total_bytes,
+            world_compatibility_guaranteed: false,
+            created_at: row.created_at,
+        })
+    }
+}
+
 const SELECT_TX_BY_ID: &str = "\
     SELECT id, schema_version, profile_id, job_id, source_revision, target_revision, \
     source_profile_state, plan_revision, plan_fingerprint, datapack_world, state, \
@@ -439,6 +574,14 @@ impl InstallJournalStore {
     pub(crate) async fn create_transaction(
         &self,
         new_tx: &NewInstallTransaction,
+    ) -> Result<InstallTransactionRecord, AppError> {
+        self.create_transaction_with_migration(new_tx, None).await
+    }
+
+    pub(crate) async fn create_transaction_with_migration(
+        &self,
+        new_tx: &NewInstallTransaction,
+        migration: Option<&NewTransactionMigration>,
     ) -> Result<InstallTransactionRecord, AppError> {
         const OP: &str = "install_journal_create";
         let storage_err = || AppError::new(ErrorCode::InstallStorageFailed, OP);
@@ -540,8 +683,128 @@ impl InstallJournalStore {
             .await
             .map_err(|_| storage_err())?;
 
+        if let Some(mig) = migration {
+            sqlx::query(
+                "INSERT INTO install_transaction_migrations ( \
+                    tx_id, backup_id, source_game_version, source_loader_family, source_loader_version, \
+                    target_game_version, target_loader_family, target_loader_version \
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(new_tx.id.as_hyphenated())
+            .bind(mig.backup_id.hyphenated().to_string())
+            .bind(&mig.source_game_version)
+            .bind(mig.source_loader.as_str())
+            .bind(&mig.source_loader_version)
+            .bind(&mig.target_game_version)
+            .bind(mig.target_loader.as_str())
+            .bind(&mig.target_loader_version)
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| storage_err())?;
+        }
+
         tx.commit().await.map_err(|_| storage_err())?;
         InstallTransactionRecord::try_from(row)
+    }
+
+    pub(crate) async fn get_transaction_migration(
+        &self,
+        tx_id: InstallTransactionId,
+    ) -> Result<Option<TransactionMigrationRecord>, AppError> {
+        let row: Option<MigrationRow> = sqlx::query_as(
+            "SELECT tx_id, backup_id, source_game_version, source_loader_family, source_loader_version, \
+             target_game_version, target_loader_family, target_loader_version, \
+             backup_manifest_rel_path, backup_manifest_sha256 \
+             FROM install_transaction_migrations WHERE tx_id = ?",
+        )
+        .bind(tx_id.as_hyphenated())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|_| AppError::new(ErrorCode::InstallStorageFailed, "install_journal_read"))?;
+        row.map(TransactionMigrationRecord::try_from).transpose()
+    }
+
+    pub(crate) async fn record_migration_backup(
+        &self,
+        tx_id: InstallTransactionId,
+        backup: &NewProfileBackup<'_>,
+    ) -> Result<(), AppError> {
+        const OP: &str = "record_migration_backup";
+        let storage_err = || AppError::new(ErrorCode::InstallStorageFailed, OP);
+        let file_count_i64 = i64::try_from(backup.file_count).map_err(|_| storage_err())?;
+        let total_bytes_i64 = i64::try_from(backup.total_bytes).map_err(|_| storage_err())?;
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|_| storage_err())?;
+
+        let updated = sqlx::query(
+            "UPDATE install_transaction_migrations \
+             SET backup_manifest_rel_path = ?, backup_manifest_sha256 = ? \
+             WHERE tx_id = ? AND backup_id = ?",
+        )
+        .bind(backup.manifest_rel_path)
+        .bind(backup.manifest_sha256)
+        .bind(tx_id.as_hyphenated())
+        .bind(backup.id.hyphenated().to_string())
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| storage_err())?;
+        if updated.rows_affected() != 1 {
+            return Err(storage_err());
+        }
+
+        sqlx::query(
+            "INSERT INTO profile_backups ( \
+                id, profile_id, tx_id, profile_revision, reason, \
+                source_game_version, source_loader_family, source_loader_version, \
+                target_game_version, target_loader_family, target_loader_version, \
+                manifest_rel_path, manifest_sha256, file_count, total_bytes \
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(backup.id.hyphenated().to_string())
+        .bind(backup.profile_id.as_hyphenated())
+        .bind(backup.tx_id.map(|t| t.as_hyphenated()))
+        .bind(backup.profile_revision.hyphenated().to_string())
+        .bind(backup.reason)
+        .bind(backup.source_game_version)
+        .bind(backup.source_loader.as_str())
+        .bind(backup.source_loader_version)
+        .bind(backup.target_game_version)
+        .bind(backup.target_loader.map(|l| l.as_str()))
+        .bind(backup.target_loader_version)
+        .bind(backup.manifest_rel_path)
+        .bind(backup.manifest_sha256)
+        .bind(file_count_i64)
+        .bind(total_bytes_i64)
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| storage_err())?;
+
+        tx.commit().await.map_err(|_| storage_err())?;
+        Ok(())
+    }
+
+    pub(crate) async fn list_profile_backups(
+        &self,
+        profile_id: ProfileId,
+    ) -> Result<Vec<ProfileBackupSummary>, AppError> {
+        let rows: Vec<BackupRow> = sqlx::query_as(
+            "SELECT id, profile_id, profile_revision, reason, \
+             source_game_version, source_loader_family, source_loader_version, \
+             target_game_version, target_loader_family, target_loader_version, \
+             file_count, total_bytes, created_at \
+             FROM profile_backups WHERE profile_id = ? \
+             ORDER BY created_at DESC, id DESC LIMIT 128",
+        )
+        .bind(profile_id.as_hyphenated())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|_| AppError::new(ErrorCode::InstallStorageFailed, "list_profile_backups"))?;
+        rows.into_iter()
+            .map(ProfileBackupSummary::try_from)
+            .collect()
     }
 
     pub(crate) async fn get_transaction(
@@ -995,18 +1258,55 @@ impl InstallJournalStore {
             return Err(storage_err());
         }
 
-        let profile_res = sqlx::query(
-            "UPDATE profiles \
-             SET state = 'ready', revision = ?, \
-                 updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') \
-             WHERE id = ? AND state = 'installing' AND revision = ?",
+        let mig_row: Option<MigrationRow> = sqlx::query_as(
+            "SELECT tx_id, backup_id, source_game_version, source_loader_family, source_loader_version, \
+             target_game_version, target_loader_family, target_loader_version, \
+             backup_manifest_rel_path, backup_manifest_sha256 \
+             FROM install_transaction_migrations WHERE tx_id = ?",
         )
-        .bind(target_revision.hyphenated().to_string())
-        .bind(profile_id.as_hyphenated())
-        .bind(source_revision.hyphenated().to_string())
-        .execute(&mut *tx)
+        .bind(tx_id.as_hyphenated())
+        .fetch_optional(&mut *tx)
         .await
         .map_err(|_| storage_err())?;
+        let migration = mig_row
+            .map(TransactionMigrationRecord::try_from)
+            .transpose()?;
+
+        let profile_res = if let Some(ref mig) = migration {
+            sqlx::query(
+                "UPDATE profiles \
+                 SET state = 'ready', revision = ?, \
+                     game_version = ?, loader_family = ?, loader_version = ?, \
+                     updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') \
+                 WHERE id = ? AND state = 'installing' AND revision = ? \
+                   AND game_version = ? AND loader_family = ? AND loader_version IS ?",
+            )
+            .bind(target_revision.hyphenated().to_string())
+            .bind(&mig.target_game_version)
+            .bind(mig.target_loader.as_str())
+            .bind(&mig.target_loader_version)
+            .bind(profile_id.as_hyphenated())
+            .bind(source_revision.hyphenated().to_string())
+            .bind(&mig.source_game_version)
+            .bind(mig.source_loader.as_str())
+            .bind(&mig.source_loader_version)
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| storage_err())?
+        } else {
+            sqlx::query(
+                "UPDATE profiles \
+                 SET state = 'ready', revision = ?, \
+                     updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') \
+                 WHERE id = ? AND state = 'installing' AND revision = ?",
+            )
+            .bind(target_revision.hyphenated().to_string())
+            .bind(profile_id.as_hyphenated())
+            .bind(source_revision.hyphenated().to_string())
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| storage_err())?
+        };
 
         if profile_res.rows_affected() != 1 {
             return Err(AppError::new(ErrorCode::ProfileRevisionMismatch, OP));
@@ -1477,6 +1777,20 @@ impl InstallJournalStore {
         let source_rev_str = source_revision.hyphenated().to_string();
         let target_rev_str = target_revision.hyphenated().to_string();
 
+        let mig_row: Option<MigrationRow> = sqlx::query_as(
+            "SELECT tx_id, backup_id, source_game_version, source_loader_family, source_loader_version, \
+             target_game_version, target_loader_family, target_loader_version, \
+             backup_manifest_rel_path, backup_manifest_sha256 \
+             FROM install_transaction_migrations WHERE tx_id = ?",
+        )
+        .bind(tx_id.as_hyphenated())
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|_| storage_err())?;
+        let migration = mig_row
+            .map(TransactionMigrationRecord::try_from)
+            .transpose()?;
+
         if p_rev == target_rev_str {
             if !matches!(p_state.as_str(), "installing" | "needs_repair" | "ready") {
                 return Err(AppError::new(ErrorCode::ProfileInvalidState, OP));
@@ -1499,18 +1813,41 @@ impl InstallJournalStore {
         } else if p_rev == source_rev_str
             && matches!(p_state.as_str(), "installing" | "needs_repair")
         {
-            let profile_res = sqlx::query(
-                "UPDATE profiles \
-                 SET state = 'ready', revision = ?, \
-                     updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') \
-                 WHERE id = ? AND revision = ?",
-            )
-            .bind(&target_rev_str)
-            .bind(profile_id.as_hyphenated())
-            .bind(&source_rev_str)
-            .execute(&mut *tx)
-            .await
-            .map_err(|_| storage_err())?;
+            let profile_res = if let Some(ref mig) = migration {
+                sqlx::query(
+                    "UPDATE profiles \
+                     SET state = 'ready', revision = ?, \
+                         game_version = ?, loader_family = ?, loader_version = ?, \
+                         updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') \
+                     WHERE id = ? AND revision = ? \
+                       AND game_version = ? AND loader_family = ? AND loader_version IS ?",
+                )
+                .bind(&target_rev_str)
+                .bind(&mig.target_game_version)
+                .bind(mig.target_loader.as_str())
+                .bind(&mig.target_loader_version)
+                .bind(profile_id.as_hyphenated())
+                .bind(&source_rev_str)
+                .bind(&mig.source_game_version)
+                .bind(mig.source_loader.as_str())
+                .bind(&mig.source_loader_version)
+                .execute(&mut *tx)
+                .await
+                .map_err(|_| storage_err())?
+            } else {
+                sqlx::query(
+                    "UPDATE profiles \
+                     SET state = 'ready', revision = ?, \
+                         updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') \
+                     WHERE id = ? AND revision = ?",
+                )
+                .bind(&target_rev_str)
+                .bind(profile_id.as_hyphenated())
+                .bind(&source_rev_str)
+                .execute(&mut *tx)
+                .await
+                .map_err(|_| storage_err())?
+            };
             if profile_res.rows_affected() != 1 {
                 return Err(AppError::new(ErrorCode::ProfileRevisionMismatch, OP));
             }
@@ -1660,6 +1997,17 @@ fn validate_journal_ops(ops: &[InstallOpRecord]) -> bool {
 }
 
 impl InstallOpRecord {
+    pub(crate) fn is_disable_toggle(&self) -> bool {
+        self.action_kind == InstallOpAction::Replace
+            && self
+                .source_rel_path
+                .as_deref()
+                .zip(self.target_rel_path.as_deref())
+                .is_some_and(|(source, target)| {
+                    target.strip_suffix(modhub::lockfile::DISABLED_SUFFIX) == Some(source)
+                })
+    }
+
     pub(crate) fn is_local_content(&self) -> bool {
         if self.action_kind == InstallOpAction::Install && self.target_project.is_none() {
             return true;
