@@ -127,7 +127,7 @@ const ProjectResult = memo(function ProjectResult({
     );
   return (
     <div
-      className="info-panel catalog-card"
+      className="catalog-card ui-card"
       role="listitem"
       aria-posinset={index + 1}
       aria-setsize={count}

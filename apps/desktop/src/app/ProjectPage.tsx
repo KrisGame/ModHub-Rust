@@ -6,6 +6,7 @@ import type {
   ProjectMember,
   ProjectVersion,
 } from "../shared/ipc/project";
+import { Tabs } from "../shared/ui/Spatial";
 import { ErrorState, LoadingState } from "../shared/ui/RequestStatus";
 import { kindLabels, sourceName } from "./CatalogFilters";
 import { sourceIdKey } from "../shared/ipc/catalog";
@@ -139,90 +140,76 @@ export function SourceProject({
       {result === null ? (
         <LoadingState label={t("projectLoading")} />
       ) : result.ok ? (
-        <>
-          <div
-            className="project-actions"
-            role="group"
-            aria-label={t("projectSections")}
-          >
-            <button
-              type="button"
-              aria-pressed={tab === "overview"}
-              onClick={() => setTab("overview")}
-            >
-              {t("projectOverview")}
-            </button>
-            <button
-              type="button"
-              aria-pressed={tab === "versions"}
-              onClick={() => {
-                setVisitedVersions(true);
-                setTab("versions");
-              }}
-            >
-              {t("projectVersions")}
-            </button>
-            <button
-              type="button"
-              aria-pressed={tab === "gallery"}
-              onClick={() => setTab("gallery")}
-            >
-              {t("projectGallery")}
-            </button>
-          </div>
-          <div hidden={tab !== "overview"}>
+        <Tabs
+          label={t("projectSections")}
+          active={tab}
+          onChange={(next) => {
+            if (next === "versions") setVisitedVersions(true);
+            setTab(next);
+          }}
+          items={[
             {
-              <ProjectOverview
-                key={result.data.view}
-                detail={result.data}
-                source={listing.id.source}
-              />
-            }
-          </div>
-          {visitedVersions && (
-            <div hidden={tab !== "versions"}>
-              <ProjectVersions
-                key={result.data.view}
-                view={result.data.view}
-                lastOffset={lastOffset}
-                filters={filters}
-                setFilters={setFilters}
-                selected={version}
-                selectVersion={(value) => {
-                  setVersion(value);
-                  setFile(undefined);
-                }}
-                selectedFile={file}
-                selectFile={setFile}
-                inDraft={inDraft}
-                onAddToDraft={
-                  onAddToDraft
-                    ? ({ version: selectedVersion, file: selectedFileObj }) =>
-                        onAddToDraft({
-                          project: listing.id,
-                          version: selectedVersion.id,
-                          file: selectedFileObj ? selectedFileObj.id : null,
-                          kind: project.kind ?? null,
-                          title: project.title,
-                          versionLabel:
-                            selectedVersion.name ??
-                            selectedVersion.number ??
-                            String(selectedVersion.id.id),
-                          filename: selectedFileObj?.filename ?? null,
-                        })
-                    : undefined
-                }
-              />
-            </div>
-          )}
-          <div hidden={tab !== "gallery"}>
-            <Gallery
-              images={result.data.gallery}
-              selection={image}
-              selectImage={selectImage}
-            />
-          </div>
-        </>
+              value: "overview",
+              label: t("projectOverview"),
+              panel: (
+                <ProjectOverview
+                  key={result.data.view}
+                  detail={result.data}
+                  source={listing.id.source}
+                />
+              ),
+            },
+            {
+              value: "versions",
+              label: t("projectVersions"),
+              panel: visitedVersions ? (
+                <ProjectVersions
+                  key={result.data.view}
+                  view={result.data.view}
+                  lastOffset={lastOffset}
+                  filters={filters}
+                  setFilters={setFilters}
+                  selected={version}
+                  selectVersion={(value) => {
+                    setVersion(value);
+                    setFile(undefined);
+                  }}
+                  selectedFile={file}
+                  selectFile={setFile}
+                  inDraft={inDraft}
+                  onAddToDraft={
+                    onAddToDraft
+                      ? ({ version: selectedVersion, file: selectedFileObj }) =>
+                          onAddToDraft({
+                            project: listing.id,
+                            version: selectedVersion.id,
+                            file: selectedFileObj ? selectedFileObj.id : null,
+                            kind: project.kind ?? null,
+                            title: project.title,
+                            versionLabel:
+                              selectedVersion.name ??
+                              selectedVersion.number ??
+                              String(selectedVersion.id.id),
+                            filename: selectedFileObj?.filename ?? null,
+                          })
+                      : undefined
+                  }
+                />
+              ) : null,
+            },
+            {
+              value: "gallery",
+              label: t("projectGallery"),
+              panel: (
+                <Gallery
+                  images={result.data.gallery}
+                  selection={image}
+                  selectImage={selectImage}
+                />
+              ),
+            },
+          ]}
+        />
       ) : (
         <ErrorState error={result.error} onRetry={retry} />
       )}

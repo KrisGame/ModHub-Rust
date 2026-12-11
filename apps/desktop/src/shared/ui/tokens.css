@@ -1,0 +1,91 @@
+:root {
+  color-scheme: light dark;
+  scrollbar-gutter: stable;
+  font-family: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  --canvas: light-dark(#eaf0f2, #090e12);
+  --surface: light-dark(#f5f8f9, #111b20);
+  --surface-raised: light-dark(#fff, #172329);
+  --glass: light-dark(#dce8e9, #1c2c30);
+  --control: light-dark(#e7eef0, #1d2b31);
+  --hover: light-dark(#d8e6e8, #273a41);
+  --border: light-dark(#b4c8cb, #32464d);
+  --line: light-dark(#cbd9dc, #25373e);
+  --highlight: light-dark(#ffffffc9, #b0f4e91a);
+  --text: light-dark(#17292d, #e7f0ef);
+  --muted: light-dark(#465f65, #a5b8ba);
+  --accent-mint: light-dark(#006a51, #2dd4a0);
+  --accent-blue: light-dark(#075c96, #77c7ff);
+  --accent-violet: light-dark(#6541a2, #c2a8ff);
+  --accent: var(--accent-mint);
+  --accent-fill: color-mix(in srgb, var(--accent) 13%, var(--surface));
+  --positive-bg: light-dark(#daf3e7, #153c2e);
+  --positive: light-dark(#0e573b, #8de6c5);
+  --warning-bg: light-dark(#fdf1d5, #372c15);
+  --warning: light-dark(#764c00, #f5cf7a);
+  --danger-bg: light-dark(#fbe0e0, #4a1c1c);
+  --danger: light-dark(#8c1d1d, #f7a6a6);
+  --shadow: 0 10px 24px light-dark(#264b5412, #0004);
+  --shadow-overlay: 0 16px 36px light-dark(#264b5430, #0008);
+  --blur: 12px;
+  --radius-xs: 4px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 20px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --type-small: 0.875rem;
+  --type-body: 0.9375rem;
+  --type-title: clamp(1.5rem, 2.4vw, 2.125rem);
+  --icon-size: 19px;
+  --control-min: 36px;
+  --density-gap: var(--space-4);
+  --density-padding: var(--space-5);
+  --z-navigation: 4;
+  --z-activity: 5;
+  --z-tooltip: 6;
+  --z-skip: 7;
+  --time-press: 120ms;
+  --time-panel: 180ms;
+  --time-theme: 200ms;
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  background: var(--canvas);
+  color: var(--text);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+}
+[data-accent="blue"] {
+  --accent: var(--accent-blue);
+}
+[data-accent="violet"] {
+  --accent: var(--accent-violet);
+}
+[data-density="compact"] {
+  --density-gap: var(--space-2);
+  --density-padding: var(--space-3);
+}
+[data-density="comfortable"] {
+  --density-gap: var(--space-4);
+  --density-padding: var(--space-5);
+}
+[data-density="visual"] {
+  --density-gap: var(--space-6);
+  --density-padding: var(--space-8);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --time-press: 0s;
+    --time-panel: 0s;
+    --time-theme: 0s;
+  }
+}

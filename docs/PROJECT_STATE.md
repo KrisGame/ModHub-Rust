@@ -6,7 +6,7 @@ E00–E06 приняты локально. Этап E07 декомпозиров
 
 ## Current task
 
-MH-E07-07 завершён и проверен локально. Реализованы проверка и планирование индивидуальных/групповых обновлений через `Resolver`/`InstallPlan`, планирование миграции версии Minecraft и загрузчика с подтверждениями и каноническими альтернативами, verified pre-migration backup (`saves/`, `config/`, `lockfile.json`), транзакционное применение и восстановление через `InstallEngine`/`Recovery`, 7 команд IPC (`updates_ipc.rs`), RU/EN словарь и модели состояния Adaptive Spatial UI (`src/shared/ipc/updates.ts`, `src/app/profile-updates.ts`). Независимое ревью завершено. [Отчёт среза](SETUP_REPORT.md#mh-e07-07)
+MH-E07-08A завершён локально. Реализованы [Spatial Glass](DESIGN_SYSTEM.md), адаптивная оболочка и общие UI-компоненты. Контекстная панель использует существующий предпросмотр, маршруты обзора, каталога, настроек и сведений доступны. Интерфейс MH-E07-08 разделён на A–G и остаётся в работе. [Отчёт среза](SETUP_REPORT.md#mh-e07-08a)
 
 ## Completed
 
@@ -66,7 +66,7 @@ MH-E07-07 завершён и проверен локально. Реализо�
 
 ## Next recommended task
 
-MH-E07-08. Подключить интерфейс профилей, очереди загрузок, локального контента и применения черновика после MH-E07-01–07. [Очередь задач](TASKS.md#e07-профили-загрузки-и-транзакционные-установки)
+MH-E07-08B. Библиотека и страницы профилей через существующие команды IPC. [Очередь задач](TASKS.md#e07-профили-загрузки-и-транзакционные-установки)
 
 ## Architecture decisions
 
@@ -75,6 +75,7 @@ MH-E07-08. Подключить интерфейс профилей, очере�
 ## Validation results
 
 MH-E07-07: 261 Rust-тест (`159` lib + `102` main, 0 failed; `4` lib + `2` main + `4` `provider_live` ignored) и 66 Vitest-тестов (`17` файлов, 0 failed) прошли. Q3 и `just quality-critical` вернули код 3 при штатных отложенных проверках (`e2e`, `cargo-deny`, `benchmark`). Сборка Windows, линтеры, аудит и независимое ревью `security-reviewer` завершены. [Подробности](SETUP_REPORT.md#mh-e07-07)
+MH-E07-08A — 261 Rust-тест, 66 Vitest-тестов, Q2 код 3 с отложенным Playwright E2E, нативная проверка от 480 × 420 до 1920 × 1080. [Отчёт Q2 и матрица Windows WebView2](SETUP_REPORT.md#mh-e07-08a)
 
 MH-E07-06: 252 Rust-теста и 61 Vitest-тест прошли. Q3 и `just quality-critical` вернули код 3 при штатных отложенных проверках. Сборка Windows, линтеры, аудит и независимое ревью завершены. [Подробности](SETUP_REPORT.md#mh-e07-06)
 
@@ -100,4 +101,4 @@ MH-E07-05:
 
 ## Session handoff
 
-Запусти `just context` или прочитай `docs/PROJECT_STATE.md` и `docs/TASKS.md`. Срез `MH-E07-07` завершён. Следующий срез — `MH-E07-08`. [Индекс ТЗ](SPEC_INDEX.md)
+Запусти `just context` или прочитай `docs/PROJECT_STATE.md` и `docs/TASKS.md`. Срез `MH-E07-08A` завершён. Следующий срез — `MH-E07-08B`. [Индекс ТЗ](SPEC_INDEX.md)

@@ -160,7 +160,9 @@ it("renders all three plan statuses, disabled E07 install action, and honest par
       </LocaleProvider>,
     );
     expect(html).toContain(`data-plan-status="${status}"`);
-    expect(html).toContain("unavailable until E07");
+    expect(html).toMatch(
+      /<button[^>]*disabled=""[^>]*>Installation unavailable/,
+    );
     expect(html).toContain("disabled");
     if (status === "partially_resolved") {
       expect(html).toContain("not confirmed compatibility");

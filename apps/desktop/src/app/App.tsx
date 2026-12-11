@@ -5,6 +5,7 @@ import { getSettings, saveSettings } from "../shared/ipc/settings";
 import type { Settings } from "../shared/ipc/settings";
 import { ErrorState, LoadingState } from "../shared/ui/RequestStatus";
 import { useRequest } from "../shared/ui/useRequest";
+import { Icon } from "../shared/ui/Spatial";
 import { AppShell } from "./AppShell";
 import { SettingsForm } from "./SettingsForm";
 import { CatalogPage } from "./CatalogPage";
@@ -23,7 +24,11 @@ function AppInfoPanel({ overview }: { overview: boolean }) {
 
   return (
     <section
-      className="info-panel"
+      className={
+        overview
+          ? "ui-surface info-panel overview-status"
+          : "ui-surface info-panel"
+      }
       aria-label={t("appInfo")}
       ref={panel}
       tabIndex={-1}
@@ -34,6 +39,7 @@ function AppInfoPanel({ overview }: { overview: boolean }) {
         overview ? (
           <div className="request-state">
             <p className="connection" role="status">
+              <span className="ui-status-dot" aria-hidden="true" />
               {t("connected")}
             </p>
             <p className="version">
@@ -68,6 +74,23 @@ function AppInfoPanel({ overview }: { overview: boolean }) {
         <ErrorState error={result.error} onRetry={retryWithFocus} />
       )}
     </section>
+  );
+}
+
+function Overview() {
+  const t = useTranslate();
+  return (
+    <div className="overview-grid">
+      <a className="overview-catalog ui-surface" href="#catalog">
+        <Icon name="layers" />
+        <div>
+          <h2>{t("catalog")}</h2>
+          <p>{t("catalogOverview")}</p>
+        </div>
+        <Icon name="arrow" />
+      </a>
+      <AppInfoPanel overview />
+    </div>
   );
 }
 
@@ -117,8 +140,8 @@ export function App() {
         catalog={(visible) => <CatalogPage visible={visible} />}
       >
         {(page) => {
-          if (page !== "settings")
-            return <AppInfoPanel overview={page === "overview"} />;
+          if (page === "overview") return <Overview />;
+          if (page === "about") return <AppInfoPanel overview={false} />;
           if (readError && readError.code !== "SETTINGS_INVALID") {
             return <ErrorState error={readError} onRetry={retry} />;
           }

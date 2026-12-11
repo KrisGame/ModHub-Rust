@@ -2,6 +2,12 @@ export const en = {
   overview: "Overview",
   catalog: "Catalog",
   catalogQuery: "Search projects",
+  catalogSearchHint: "Project name or keyword",
+  catalogSearchEmpty:
+    "Enter a project name or choose a filter to start searching.",
+  catalogOverview: "Find Minecraft mods, modpacks, resource packs, and more.",
+  skipToWorkspace: "Skip to workspace",
+  activity: "Activity",
   catalogSources: "Sources",
   catalogLocal: "Local content",
   "local_content.world.valid": "Minecraft world",
@@ -262,6 +268,9 @@ export const en = {
   previewAddToDraft: "Add to draft",
   previewInDraft: "Update in draft",
   previewClearDraft: "Cancel draft",
+  previewClearTitle: "Cancel this draft?",
+  previewClearDescription: "This clears the current selection and its preview.",
+  previewKeepDraft: "Keep draft",
   previewExpand: "Show details",
   previewCollapse: "Hide details",
   previewStatusFullyResolved: "Ready by metadata",
@@ -276,7 +285,7 @@ export const en = {
   previewStalePlan:
     "Shown plan is outdated after parameter changes. Recalculate to update.",
   previewCancel: "Cancel",
-  previewInstallUnavailable: "Install / Create profile (unavailable until E07)",
+  previewInstallUnavailable: "Installation unavailable",
   previewReadOnlyNotice:
     "Read-only preview: no files, lockfile, or database records are modified.",
   previewFilesCount: "Files to download",
@@ -433,6 +442,13 @@ export type TranslationKey = keyof typeof en;
 
 export const ru = {
   overview: "Обзор",
+  catalogSearchHint: "Название проекта или ключевое слово",
+  catalogSearchEmpty:
+    "Введите название проекта или выберите фильтр для поиска.",
+  catalogOverview:
+    "Поиск модов, сборок, ресурспаков и другого контента Minecraft.",
+  skipToWorkspace: "Перейти к рабочей области",
+  activity: "Активность",
   catalog: "Каталог",
   catalogQuery: "Поиск проектов",
   catalogSources: "Источники",
@@ -697,6 +713,10 @@ export const ru = {
   previewAddToDraft: "В черновик",
   previewInDraft: "Обновить в черновике",
   previewClearDraft: "Отменить черновик",
+  previewClearTitle: "Отменить этот черновик?",
+  previewClearDescription:
+    "Выбранные проекты и их предпросмотр будут сброшены.",
+  previewKeepDraft: "Сохранить черновик",
   previewExpand: "Показать детали",
   previewCollapse: "Скрыть детали",
   previewStatusFullyResolved: "Совместимо по метаданным",
@@ -711,7 +731,7 @@ export const ru = {
   previewStalePlan:
     "Показанный план устарел после изменения параметров. Повторите расчёт.",
   previewCancel: "Отменить",
-  previewInstallUnavailable: "Установить / Создать профиль (доступно в E07)",
+  previewInstallUnavailable: "Установка недоступна",
   previewReadOnlyNotice:
     "Режим предпросмотра: файлы, lockfile и база данных не изменяются.",
   previewFilesCount: "Файлов к загрузке",

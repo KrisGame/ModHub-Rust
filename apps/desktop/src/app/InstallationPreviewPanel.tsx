@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useTranslate } from "../shared/i18n/LocaleProvider";
 import type { TranslationKey } from "../shared/i18n/messages";
 import { sourceIdKey, sources } from "../shared/ipc/catalog";
@@ -15,6 +15,7 @@ import type {
   ReconciledActionKind,
 } from "../shared/ipc/preview";
 import { ErrorState, LoadingState } from "../shared/ui/RequestStatus";
+import { ContextPanel, Dialog } from "../shared/ui/Spatial";
 import { sourceName } from "./CatalogFilters";
 import type { DraftPreviewModel } from "./draft-preview";
 import { ProjectLink } from "./ProjectDescription";
@@ -68,6 +69,9 @@ export function InstallationPreviewPanel({
 }) {
   const t = useTranslate();
   const [expanded, setExpanded] = useState(defaultExpanded);
+  const clearDialog = useRef<HTMLDialogElement>(null);
+  const detailsButton = useRef<HTMLButtonElement>(null);
+  const summary = useRef<HTMLDivElement>(null);
   const { draft, plan, isPlanStale, status, recalculating, error } = model;
   const locale =
     typeof document !== "undefined" && document.documentElement.lang
@@ -89,19 +93,19 @@ export function InstallationPreviewPanel({
   }
 
   return (
-    <section
+    <ContextPanel
       className={
         compact ? "preview-panel preview-panel-compact" : "preview-panel"
       }
       aria-label={t("previewTitle")}
     >
-      <div className="preview-summary-bar">
+      <div className="preview-summary-bar" ref={summary} tabIndex={-1}>
         <div className="preview-summary-main">
           <strong>{t("previewTitle")}</strong>
           <span className="preview-count">{draft.selections.length}</span>
           {plan && (
             <span
-              className={`preview-status-badge preview-status-${plan.status}`}
+              className={`ui-badge preview-status-badge preview-status-${plan.status}`}
               data-plan-status={plan.status}
             >
               {t(statusLabels[plan.status])}
@@ -134,13 +138,17 @@ export function InstallationPreviewPanel({
             </button>
           )}
           {hasItems && (
-            <button type="button" onClick={model.clearDraft}>
+            <button
+              type="button"
+              onClick={() => clearDialog.current?.showModal()}
+            >
               {t("previewClearDraft")}
             </button>
           )}
           {!compact && (
             <button
               type="button"
+              ref={detailsButton}
               aria-expanded={expanded}
               onClick={() => setExpanded((v) => !v)}
             >
@@ -152,9 +160,33 @@ export function InstallationPreviewPanel({
           </button>
         </div>
       </div>
+      <Dialog ref={clearDialog} title={t("previewClearTitle")}>
+        <p>{t("previewClearDescription")}</p>
+        <div className="ui-dialog-actions">
+          <button
+            type="button"
+            autoFocus
+            onClick={() => clearDialog.current?.close()}
+          >
+            {t("previewKeepDraft")}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              clearDialog.current?.close();
+              (detailsButton.current ?? summary.current)?.focus({
+                preventScroll: true,
+              });
+              model.clearDraft();
+            }}
+          >
+            {t("previewClearDraft")}
+          </button>
+        </div>
+      </Dialog>
 
       {showBody && (
-        <div className="preview-body">
+        <div className="preview-body ui-enter">
           <p className="preview-readonly-note">{t("previewReadOnlyNotice")}</p>
 
           <div className="preview-controls">
@@ -474,7 +506,7 @@ export function InstallationPreviewPanel({
           )}
         </div>
       )}
-    </section>
+    </ContextPanel>
   );
 }
 

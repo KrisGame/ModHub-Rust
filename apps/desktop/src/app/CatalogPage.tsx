@@ -18,6 +18,7 @@ import {
 import type { Filters, Source } from "../shared/ipc/catalog";
 import { normalizeIpcError } from "../shared/ipc/app-error";
 import { ErrorState, LoadingState } from "../shared/ui/RequestStatus";
+import { EmptyState, SearchInput } from "../shared/ui/Spatial";
 import {
   applyUpdate,
   pageToRequest,
@@ -192,9 +193,9 @@ export function CatalogPage({ visible }: { visible: boolean }) {
   const catalog = (
     <section className="catalog" hidden={Boolean(project)}>
       <label htmlFor="catalog-query">{t("catalogQuery")}</label>
-      <input
+      <SearchInput
         id="catalog-query"
-        type="search"
+        placeholder={t("catalogSearchHint")}
         value={query}
         maxLength={128}
         onChange={(event) => {
@@ -320,6 +321,9 @@ export function CatalogPage({ visible }: { visible: boolean }) {
           ))}
         </select>
       </label>
+      {!canSearch && selected.length > 0 && (
+        <EmptyState>{t("catalogSearchEmpty")}</EmptyState>
+      )}
       <CatalogResults
         key={state?.id}
         cards={state?.cards ?? emptyCards}

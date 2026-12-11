@@ -21,7 +21,7 @@ export function SettingsForm({
 }) {
   const t = useTranslate();
   return (
-    <section className="info-panel" aria-label={t("appearance")}>
+    <section className="ui-surface info-panel" aria-label={t("appearance")}>
       {readError && <ErrorState error={readError} />}
       <form
         className="request-state theme-form"
