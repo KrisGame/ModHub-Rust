@@ -85,9 +85,11 @@ export function EmptyState({ children }: { children: ReactNode }) {
 // The portal keeps rail tooltips outside the sticky navigation and its stacking context.
 export function Tooltip({
   label,
+  overflowOnly = false,
   children,
 }: {
   label: string;
+  overflowOnly?: boolean;
   children: ReactNode;
 }) {
   const trigger = useRef<HTMLSpanElement>(null);
@@ -96,9 +98,14 @@ export function Tooltip({
   const [focused, setFocused] = useState(false);
   const [dismissed, setDismissed] = useState(false);
   const [rail, setRail] = useState(false);
-  const visible = rail && !dismissed && (hovered || focused);
+  const visible = (overflowOnly || rail) && !dismissed && (hovered || focused);
+  function shouldShow() {
+    const child = trigger.current?.firstElementChild;
+    return !overflowOnly || (!!child && child.scrollWidth > child.clientWidth);
+  }
 
   useEffect(() => {
+    if (overflowOnly) return;
     const media = window.matchMedia(
       "(min-width: 701px) and (max-width: 980px)",
     );
@@ -108,7 +115,7 @@ export function Tooltip({
     sync();
     media.addEventListener("change", sync);
     return () => media.removeEventListener("change", sync);
-  }, []);
+  }, [overflowOnly]);
 
   useLayoutEffect(() => {
     if (!visible) return;
@@ -153,12 +160,12 @@ export function Tooltip({
       className="ui-tooltip-anchor"
       ref={trigger}
       onPointerEnter={() => {
-        setHovered(true);
+        setHovered(shouldShow());
         setDismissed(false);
       }}
       onPointerLeave={() => setHovered(false)}
       onFocus={() => {
-        setFocused(true);
+        setFocused(shouldShow());
         setDismissed(false);
       }}
       onBlur={() => setFocused(false)}

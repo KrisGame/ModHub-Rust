@@ -233,7 +233,7 @@ function VersionFiles({
         </time>
       )}
       <p>
-        {t("catalogReleaseChannel")} �{" "}
+        {t("catalogReleaseChannel")} ·{" "}
         {version.channel === "release"
           ? t("catalogRelease")
           : version.channel === "beta"
@@ -397,18 +397,18 @@ function DeclaredDependencies({ entries }: { entries: DeclaredDependency[] }) {
               {entry.target_project && (
                 <>
                   {" "}
-                  � {t("projectTarget")}{" "}
+                  · {t("projectTarget")}{" "}
                   <code>{sourceIdKey(entry.target_project)}</code>
                 </>
               )}
               {entry.target_version && (
                 <>
                   {" "}
-                  � {t("projectVersions")}{" "}
+                  · {t("projectVersions")}{" "}
                   <code>{sourceIdKey(entry.target_version)}</code>
                 </>
               )}
-              {entry.filename && <> � {entry.filename}</>}
+              {entry.filename && <> · {entry.filename}</>}
             </li>
           ))}
         </ul>

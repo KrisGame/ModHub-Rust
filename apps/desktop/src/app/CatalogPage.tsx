@@ -5,33 +5,32 @@ import {
   useEffect,
   useLayoutEffect,
   useRef,
+  useMemo,
   useState,
 } from "react";
 import { useTranslate } from "../shared/i18n/LocaleProvider";
-import {
-  cancelCatalogSearch,
-  nextCatalogPage,
-  sourceIdKey,
-  sources,
-  startCatalogSearch,
-} from "../shared/ipc/catalog";
+import { sourceIdKey, kinds, sorts, sources } from "../shared/ipc/catalog";
 import type { Filters, Source } from "../shared/ipc/catalog";
-import { normalizeIpcError } from "../shared/ipc/app-error";
+import { useCatalogSearch } from "./useCatalogSearch";
 import { ErrorState, LoadingState } from "../shared/ui/RequestStatus";
-import { EmptyState, SearchInput } from "../shared/ui/Spatial";
+import { SearchInput } from "../shared/ui/Spatial";
+import { pageToRequest } from "./catalog-state";
+
 import {
-  applyUpdate,
-  pageToRequest,
-  pendingPage,
-  pendingSearch,
-} from "./catalog-state";
-import type { SearchState } from "./catalog-state";
-import { CatalogFilters, sourceName } from "./CatalogFilters";
+  CatalogFilters,
+  sourceName,
+  kindLabels,
+  sortLabels,
+} from "./CatalogFilters";
 import { CatalogResults } from "./CatalogResults";
 import { InstallationPreviewPanel } from "./InstallationPreviewPanel";
 import { useDraftPreview } from "./draft-preview";
 import { catalogViews } from "./catalog-layout";
 import type { CatalogCard, CatalogView } from "./catalog-layout";
+import { listProfiles, type Profile } from "../shared/ipc/profiles";
+import { SaveDraft, targetFilters } from "./CatalogTarget";
+import { ProjectInspector } from "./ProjectInspector";
+import "./discovery.css";
 import type { Card } from "../shared/ipc/catalog";
 
 const ProjectPage = lazy(() => import("./ProjectPage"));
@@ -47,15 +46,68 @@ export function CatalogPage({ visible }: { visible: boolean }) {
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<Source[]>([...sources]);
   const [filters, setFilters] = useState<Filters>({});
-  const [state, setState] = useState<SearchState>();
+  const { state, canSearch, constrained, loadPage, cancel } = useCatalogSearch(
+    query,
+    selected,
+    filters,
+  );
   const [view, setView] = useState<CatalogView>("grid");
   const [opened, setOpened] = useState<string>();
-  const draftModel = useDraftPreview();
-  const draftProjectKeys = new Set(
-    draftModel.draft.selections.map((item) => sourceIdKey(item.project)),
+  const [profiles, setProfiles] = useState<Profile[]>([]);
+  const [profilesError, setProfilesError] = useState(false);
+  const [target, setTarget] = useState<Profile>();
+  const [versions, setVersions] = useState(false);
+  const vanilla = target?.loader === "vanilla";
+  const draftModel = useDraftPreview(undefined, vanilla);
+  const { targetProfile } = draftModel;
+  useEffect(() => {
+    if (!visible) return;
+    let active = true;
+    void listProfiles().then((result) => {
+      if (!active) return;
+      setProfilesError(!result.ok);
+      if (target) {
+        const current = result.ok
+          ? result.data.find((item) => item.id === target.id)
+          : undefined;
+        if (
+          !current ||
+          current.revision !== target.revision ||
+          current.state === "archived" ||
+          current.state === "deleting"
+        ) {
+          setTarget(undefined);
+          targetProfile();
+          setFilters((previous) => ({
+            ...previous,
+            gameVersion: undefined,
+            loader: undefined,
+          }));
+
+          setOpened(undefined);
+        }
+      }
+      if (!result.ok) setProfiles([]);
+      else
+        setProfiles(
+          result.data.filter(
+            (p) => p.state !== "deleting" && p.state !== "archived",
+          ),
+        );
+    });
+    return () => {
+      active = false;
+    };
+  }, [visible, target, targetProfile]);
+  const draftProjectKeys = useMemo(
+    () =>
+      new Set(
+        draftModel.draft.selections.map((item) => sourceIdKey(item.project)),
+      ),
+    [draftModel.draft.selections],
   );
   const savedScroll = useRef<number>(undefined);
-  const focusOnReturn = useRef<HTMLButtonElement>(undefined);
+  const focusOnReturn = useRef<{ key: string; versions: boolean }>(undefined);
   const project =
     opened &&
     state?.cards.find((card) =>
@@ -65,9 +117,15 @@ export function CatalogPage({ visible }: { visible: boolean }) {
     );
 
   const openProject = useCallback(
-    (card: CatalogCard, trigger: HTMLButtonElement) => {
-      savedScroll.current = window.scrollY;
-      focusOnReturn.current = trigger;
+    (card: CatalogCard, trigger: HTMLButtonElement, showVersions = false) => {
+      setVersions(showVersions);
+      savedScroll.current ??= window.scrollY;
+      focusOnReturn.current = {
+        key:
+          trigger.closest<HTMLElement>("[data-project-key]")?.dataset
+            .projectKey ?? sourceIdKey(card.id),
+        versions: showVersions,
+      };
       setOpened(sourceIdKey(card.id));
     },
     [],
@@ -75,168 +133,199 @@ export function CatalogPage({ visible }: { visible: boolean }) {
 
   useLayoutEffect(() => {
     if (project || !visible || savedScroll.current === undefined) return;
-    focusOnReturn.current?.focus({ preventScroll: true });
+    const previous = focusOnReturn.current;
     window.scrollTo({ top: savedScroll.current, behavior: "instant" });
-    savedScroll.current = undefined;
-    focusOnReturn.current = undefined;
-  }, [project, visible]);
-  const active = useRef<string>(undefined);
-  const pageCalls = useRef(new Map<Source, number>());
-  const constrained = Boolean(
-    filters.kind ||
-    filters.gameVersion?.trim() ||
-    filters.loader ||
-    filters.categories ||
-    filters.license?.trim() ||
-    filters.environment ||
-    filters.releaseChannel,
-  );
-  const canSearch = Boolean((query.trim() || constrained) && selected.length);
-
-  function invalidate() {
-    const id = active.current;
-    active.current = undefined;
-    pageCalls.current.clear();
-    if (id) void cancelCatalogSearch(id);
-    setState(undefined);
-  }
-
-  useEffect(() => {
-    if (!canSearch) return;
-    const searchFilters = {
-      ...filters,
-      gameVersion: filters.gameVersion?.trim() || undefined,
-      license: filters.license?.trim().toLowerCase() || undefined,
-    };
-    const id = crypto.randomUUID();
-    active.current = id;
-    const timer = window.setTimeout(() => {
-      if (active.current !== id) return;
-      setState(pendingSearch(id, selected));
-      void startCatalogSearch(
-        {
-          requestId: id,
-          query,
-          sources: selected,
-          filters: searchFilters,
-        },
-        (update) => {
-          if (
-            "outcome" in update &&
-            pageCalls.current.get(update.source) === update.page
-          )
-            pageCalls.current.delete(update.source);
-          setState((current) => current && applyUpdate(current, update));
-        },
-        () => active.current === id,
-      ).then((error) => {
-        if (!error || active.current !== id) return;
-        setState((current) =>
-          selected.reduce(
-            (result, source) =>
-              result &&
-              applyUpdate(result, {
-                request_id: id,
-                source,
-                page: 1,
-                outcome: { status: "error", error },
-              }),
-            current,
-          ),
-        );
+    // A wide grid can remount the trigger when its column count changes back.
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => {
+        const viewport =
+          document.querySelector<HTMLElement>(".catalog-viewport");
+        const trigger =
+          previous &&
+          viewport?.querySelector<HTMLElement>(
+            `[data-project-key="${CSS.escape(previous.key)}"] ${previous.versions ? ".discovery-add" : ".catalog-project-trigger"}`,
+          );
+        (trigger ?? viewport)?.focus({ preventScroll: true });
+        savedScroll.current = undefined;
+        focusOnReturn.current = undefined;
       });
-    }, 250);
-    return () => {
-      window.clearTimeout(timer);
-      if (active.current === id) {
-        active.current = undefined;
-        void cancelCatalogSearch(id);
-      }
-    };
-  }, [query, selected, filters, canSearch]);
-
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [project, visible]);
   function changeFilters(next: Filters) {
     invalidate();
-    setFilters(next);
+    setFilters(targetFilters(next, target));
   }
-
-  function loadPage(source: Source, page: number) {
-    const requestId = active.current;
-    if (!state || requestId !== state.id || pageCalls.current.has(source))
-      return;
-    pageCalls.current.set(source, page);
-    setState((current) => current && pendingPage(current, source, page));
-    void nextCatalogPage(requestId, source, page).then((result) => {
-      if (
-        result === true ||
-        active.current !== requestId ||
-        pageCalls.current.get(source) !== page
-      )
-        return;
-      pageCalls.current.delete(source);
-      setState(
-        (current) =>
-          current &&
-          applyUpdate(current, {
-            request_id: requestId,
-            source,
-            page,
-            outcome: {
-              status: "error",
-              error: result || normalizeIpcError(undefined),
-            },
-          }),
-      );
-    });
+  function invalidate() {
+    setOpened(undefined);
+    savedScroll.current = undefined;
+    focusOnReturn.current = undefined;
+    cancel();
   }
 
   const catalog = (
-    <section className="catalog" hidden={Boolean(project)}>
-      <label htmlFor="catalog-query">{t("catalogQuery")}</label>
-      <SearchInput
-        id="catalog-query"
-        placeholder={t("catalogSearchHint")}
-        value={query}
-        maxLength={128}
-        onChange={(event) => {
-          invalidate();
-          setQuery(event.target.value);
-        }}
-      />
-      <fieldset className="catalog-sources">
-        <legend>{t("catalogSources")}</legend>
-        {sources.map((source) => (
-          <label key={source}>
-            <input
-              type="checkbox"
-              checked={selected.includes(source)}
-              onChange={(event) => {
-                invalidate();
-                const checked = event.target.checked;
-                if (
-                  !checked &&
-                  filters.categories?.ids.some(
-                    (entry) => entry.source === source,
-                  )
-                ) {
-                  setFilters({ ...filters, categories: undefined });
-                }
-                setSelected((current) =>
-                  checked
-                    ? [...current, source]
-                    : current.filter((entry) => entry !== source),
-                );
-              }}
-            />
-            {sourceName(source, t)}
+    <section className="catalog">
+      <div className="discovery-tools ui-glass">
+        <div className="discovery-row">
+          <label className="discovery-sr" htmlFor="catalog-query">
+            {t("catalogQuery")}
           </label>
-        ))}
-      </fieldset>
-      <CatalogFilters
-        filters={filters}
-        selected={selected}
-        onChange={changeFilters}
-      />
+          <SearchInput
+            id="catalog-query"
+            placeholder={t("catalogSearchHint")}
+            value={query}
+            maxLength={128}
+            onChange={(event) => {
+              invalidate();
+              setQuery(event.target.value);
+            }}
+          />
+          <select
+            title={
+              target
+                ? `${target.name} · ${target.game_version} · ${target.loader}`
+                : t("discoveryFree")
+            }
+            aria-label={t("discoveryTarget")}
+            value={target?.id ?? ""}
+            onChange={(event) => {
+              const profile = profiles.find((p) => p.id === event.target.value);
+              invalidate();
+              setTarget(profile);
+              setFilters(
+                targetFilters(
+                  { ...filters, gameVersion: undefined, loader: undefined },
+                  profile,
+                ),
+              );
+              targetProfile(
+                profile?.loader === "vanilla" ? undefined : profile,
+              );
+            }}
+          >
+            <option value="">{t("discoveryFree")}</option>
+            {profiles.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name} · {p.game_version} · {p.loader}
+              </option>
+            ))}
+          </select>
+          <select
+            title={t(sortLabels[filters.sort ?? "relevance"])}
+            aria-label={t("catalogSort")}
+            value={filters.sort ?? "relevance"}
+            onChange={(event) =>
+              changeFilters({
+                ...filters,
+                sort: sorts.find((sort) => sort === event.target.value),
+              })
+            }
+          >
+            {sorts.map((sort) => (
+              <option key={sort} value={sort}>
+                {t(sortLabels[sort])}
+              </option>
+            ))}
+          </select>
+          <label className="catalog-view-picker">
+            <select
+              aria-label={t("catalogView")}
+              value={view}
+              onChange={(event) => {
+                const next = catalogViews.find(
+                  (option) => option === event.target.value,
+                );
+                if (next) setView(next);
+              }}
+            >
+              {catalogViews.map((option) => (
+                <option value={option} key={option}>
+                  {t(viewLabels[option])}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+        {profilesError && (
+          <span role="alert">{t("discoveryProfilesError")}</span>
+        )}
+        {target && (
+          <small>{t(vanilla ? "discoveryVanilla" : "discoveryMetadata")}</small>
+        )}
+        <div
+          className="discovery-kinds"
+          role="group"
+          aria-label={t("catalogKind")}
+        >
+          {kinds.map((kind) => (
+            <button
+              key={kind}
+              aria-pressed={filters.kind === kind}
+              onClick={() =>
+                changeFilters({
+                  ...filters,
+                  kind: filters.kind === kind ? undefined : kind,
+                  loader:
+                    kind === "mod" || kind === "modpack"
+                      ? filters.loader
+                      : undefined,
+                })
+              }
+            >
+              {t(kindLabels[kind])}
+            </button>
+          ))}
+        </div>
+        <div className="discovery-options">
+          <fieldset className="catalog-sources">
+            <legend className="discovery-sr">{t("catalogSources")}</legend>
+            {sources.map((source) => (
+              <label key={source}>
+                <input
+                  type="checkbox"
+                  checked={selected.includes(source)}
+                  onChange={(event) => {
+                    invalidate();
+                    const checked = event.target.checked;
+                    if (
+                      !checked &&
+                      filters.categories?.ids.some(
+                        (entry) => entry.source === source,
+                      )
+                    ) {
+                      setFilters({ ...filters, categories: undefined });
+                    }
+                    setSelected((current) =>
+                      checked
+                        ? [...current, source]
+                        : current.filter((entry) => entry !== source),
+                    );
+                  }}
+                />
+                {sourceName(source, t)}
+              </label>
+            ))}
+          </fieldset>
+          {!vanilla && draftModel.draft.selections.length > 0 && (
+            <SaveDraft
+              key={draftModel.draft.revision}
+              draft={draftModel.draft}
+            />
+          )}
+        </div>
+        <details className="discovery-advanced">
+          <summary>
+            {t("discoveryAdvanced")} ·{" "}
+            {Object.values(filters).filter(Boolean).length}
+          </summary>
+          <CatalogFilters
+            locked={!!target}
+            filters={filters}
+            selected={selected}
+            onChange={changeFilters}
+          />
+        </details>
+      </div>
       {selected.length === 0 && <p role="status">{t("catalogChooseSource")}</p>}
       {canSearch && (
         <ul className="catalog-statuses" aria-live="polite">
@@ -303,50 +392,63 @@ export function CatalogPage({ visible }: { visible: boolean }) {
           })}
         </ul>
       )}
-      <label className="catalog-view-picker">
-        {t("catalogView")}
-        <select
-          value={view}
-          onChange={(event) => {
-            const next = catalogViews.find(
-              (option) => option === event.target.value,
-            );
-            if (next) setView(next);
-          }}
-        >
-          {catalogViews.map((option) => (
-            <option value={option} key={option}>
-              {t(viewLabels[option])}
-            </option>
-          ))}
-        </select>
-      </label>
       {!canSearch && selected.length > 0 && (
-        <EmptyState>{t("catalogSearchEmpty")}</EmptyState>
+        <div className="discovery-welcome">
+          <strong>{t("discoveryExplore")}</strong>
+          <p>{t("discoveryExploreHint")}</p>
+        </div>
       )}
       <CatalogResults
         key={state?.id}
         cards={state?.cards ?? emptyCards}
         view={view}
-        visible={visible && !project}
+        visible={visible}
+        active={opened}
+        draftKeys={draftProjectKeys}
+        target={target}
         onOpen={openProject}
       />
     </section>
   );
   return (
     <>
-      <InstallationPreviewPanel model={draftModel} />
-      {catalog}
-      {project && (
-        <Suspense fallback={<LoadingState label={t("projectLoading")} />}>
-          <ProjectPage
-            card={project}
-            onBack={() => setOpened(undefined)}
-            onAddToDraft={draftModel.addSelection}
-            draftProjectKeys={draftProjectKeys}
-          />
-        </Suspense>
+      {!vanilla && (
+        <InstallationPreviewPanel
+          model={{
+            ...draftModel,
+            clearDraft: () => {
+              draftModel.clearDraft();
+              if (target) {
+                setTarget(undefined);
+                changeFilters({
+                  ...filters,
+                  gameVersion: undefined,
+                  loader: undefined,
+                });
+              }
+            },
+          }}
+        />
       )}
+      <div className="discovery" data-open={!!project}>
+        {catalog}
+        {visible && project && (
+          <ProjectInspector onClose={() => setOpened(undefined)}>
+            <Suspense fallback={<LoadingState label={t("projectLoading")} />}>
+              <ProjectPage
+                key={opened + "-" + versions}
+                initialVersions={versions}
+                target={target}
+                initialKey={opened}
+                card={project}
+                onBack={() => setOpened(undefined)}
+                onAddToDraft={vanilla ? undefined : draftModel.addSelection}
+                draftProjectKeys={draftProjectKeys}
+              />
+            </Suspense>
+          </ProjectInspector>
+        )}
+      </div>
     </>
   );
 }

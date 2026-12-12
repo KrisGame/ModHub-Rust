@@ -32,7 +32,7 @@ E00–E06 приняты локально. В E07 выполнена деком�
 | E10 Accounts | E01, E09 | Microsoft OAuth, хранилище credentials, entitlement, UI аккаунтов | AUTH-01–05, реальный вход при наличии разрешения | TODO |
 | E11 Launch & loaders | E09, E10 | Запуск Vanilla, Fabric, Quilt, Forge, NeoForge, мониторинг процесса и логи | GAME/LOADER на заявленной матрице | TODO |
 | E12 Parity features | E08, E11 | Скины, плащи, диагностика, миры и доводка UX | SKIN/DIAG, сохранение мира и настроек | TODO |
-| E13 Release hardening | E01–E12 | Updater, security, регрессии, замеры и установщики | SEC/UPD/PERF/REL и T01–T13 | TODO |
+| E13 Release hardening | E01–E12 | Updater, security, регрессии, замеры, оптимизация снимков локального контента и установщики | SEC/UPD/PERF/REL и T01–T13 | TODO |
 | E14 Release 1.0 | E13 | Стабильный пакет, документация и матрица ОС, игры и loaders | Чек-лист [§27 ТЗ](../MODHUB_SPEC.md?plain=1#L705), подтверждение владельца | TODO |
 
 P2 остаётся после фундамента и версии 1.0. Внешние разрешения, подпись, лицензия и матрица фиксируются в [§30 ТЗ](../MODHUB_SPEC.md?plain=1#L787).

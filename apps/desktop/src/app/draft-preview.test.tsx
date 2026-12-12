@@ -125,6 +125,7 @@ function makeModel(
     addSelection: vi.fn(),
     removeSelection: vi.fn(),
     clearDraft: vi.fn(),
+    targetProfile: vi.fn(),
     setGameVersion: vi.fn(),
     setLoader: vi.fn(),
     setSide: vi.fn(),

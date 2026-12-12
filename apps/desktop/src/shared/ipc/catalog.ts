@@ -48,6 +48,8 @@ export interface Membership {
   projects: [ProjectId, ProjectId];
 }
 export interface Card {
+  categories?: string[];
+  downloads?: number;
   id: ProjectId;
   title: string;
   summary: string | null;
@@ -102,6 +104,21 @@ function parseCard(value: unknown, source: Source): Card | undefined {
     return {
       id,
       title: value.title,
+      ...(typeof value.downloads === "number" &&
+      Number.isSafeInteger(value.downloads) &&
+      value.downloads >= 0
+        ? { downloads: value.downloads }
+        : {}),
+      ...(Array.isArray(value.categories)
+        ? {
+            categories: value.categories
+              .slice(0, 64)
+              .filter(
+                (item): item is string =>
+                  typeof item === "string" && item.length <= 120,
+              ),
+          }
+        : {}),
       summary: value.summary,
       author: typeof value.author === "string" ? value.author : undefined,
       kind: kinds.find((kind) => kind === value.kind),

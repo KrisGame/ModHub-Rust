@@ -195,6 +195,7 @@ export function InstallationPreviewPanel({
               <label>
                 {t("catalogGameVersion")}
                 <input
+                  disabled={!!draft.profileId}
                   value={draft.gameVersion}
                   maxLength={32}
                   onChange={(event) => model.setGameVersion(event.target.value)}
@@ -203,6 +204,7 @@ export function InstallationPreviewPanel({
               <label>
                 {t("catalogLoader")}
                 <select
+                  disabled={!!draft.profileId}
                   value={draft.loader}
                   onChange={(event) =>
                     model.setLoader(event.target.value as PreviewLoader)

@@ -90,6 +90,8 @@ enum PageState {
 
 #[derive(Serialize)]
 pub(crate) struct Card {
+    categories: Option<Vec<String>>,
+    downloads: Option<u64>,
     id: ProjectId,
     title: String,
     summary: Option<String>,
@@ -693,6 +695,8 @@ fn card_from_project(item: &Project) -> Card {
         .collect();
     let (game_versions, loaders) = listing_facets(item);
     Card {
+        categories: project_view::listing_categories(item),
+        downloads: project_view::listing_downloads(item),
         id: item.id.clone(),
         title: item.title.chars().take(160).collect(),
         summary: item

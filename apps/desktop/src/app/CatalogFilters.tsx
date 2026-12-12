@@ -1,12 +1,7 @@
 import { useId, useRef, useState } from "react";
 import { useTranslate } from "../shared/i18n/LocaleProvider";
 import type { TranslationKey } from "../shared/i18n/messages";
-import {
-  kinds,
-  listCatalogCategories,
-  loaders,
-  sorts,
-} from "../shared/ipc/catalog";
+import { listCatalogCategories, loaders } from "../shared/ipc/catalog";
 import type { CategoryOption, Filters, Source } from "../shared/ipc/catalog";
 
 export const kindLabels = {
@@ -23,7 +18,7 @@ const loaderLabels = {
   neo_forge: "NeoForge",
   quilt: "Quilt",
 } as const;
-const sortLabels = {
+export const sortLabels = {
   relevance: "catalogSortRelevance",
   popularity: "catalogSortPopularity",
   downloads: "catalogSortDownloads",
@@ -44,10 +39,12 @@ export function CatalogFilters({
   filters,
   onChange,
   selected,
+  locked,
 }: {
   filters: Filters;
   onChange: (filters: Filters) => void;
   selected: Source[];
+  locked: boolean;
 }) {
   const t = useTranslate();
   const id = useId();
@@ -95,34 +92,9 @@ export function CatalogFilters({
       <legend>{t("catalogFilters")}</legend>
       <div className="catalog-filter-grid">
         <label>
-          {t("catalogKind")}
-          <select
-            value={filters.kind ?? ""}
-            onChange={(event) => {
-              const kind = kinds.find(
-                (option) => option === event.target.value,
-              );
-              onChange({
-                ...filters,
-                kind,
-                loader:
-                  !kind || kind === "mod" || kind === "modpack"
-                    ? filters.loader
-                    : undefined,
-              });
-            }}
-          >
-            <option value="">{t("catalogAny")}</option>
-            {kinds.map((kind) => (
-              <option key={kind} value={kind}>
-                {t(kindLabels[kind])}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
           {t("catalogGameVersion")}
           <input
+            disabled={locked}
             value={filters.gameVersion ?? ""}
             maxLength={32}
             placeholder="1.21.1"
@@ -138,7 +110,7 @@ export function CatalogFilters({
           {t("catalogLoader")}
           <select
             value={filters.loader ?? ""}
-            disabled={!loaderAllowed}
+            disabled={locked || !loaderAllowed}
             onChange={(event) =>
               onChange({
                 ...filters,
@@ -202,24 +174,6 @@ export function CatalogFilters({
             <option value="release">{t("catalogRelease")}</option>
             <option value="beta">{t("catalogBeta")}</option>
             <option value="alpha">{t("catalogAlpha")}</option>
-          </select>
-        </label>
-        <label>
-          {t("catalogSort")}
-          <select
-            value={filters.sort ?? "relevance"}
-            onChange={(event) =>
-              onChange({
-                ...filters,
-                sort: sorts.find((option) => option === event.target.value),
-              })
-            }
-          >
-            {sorts.map((sort) => (
-              <option key={sort} value={sort}>
-                {t(sortLabels[sort])}
-              </option>
-            ))}
           </select>
         </label>
       </div>

@@ -743,3 +743,17 @@ fn replacement_and_shutdown_drop_in_flight_work_without_publishing_old_results()
         .unwrap();
     });
 }
+
+#[test]
+fn cards_keep_download_counts_scoped_to_the_listing() {
+    assert_eq!(card_from_project(&project("a", Some(0))).downloads, Some(0));
+    assert_eq!(card_from_project(&project("a", None)).downloads, None);
+    let mut other = linked_project(Source::Curseforge, 78);
+    other.provenance.source_metadata = serde_json::from_value(
+        json!({"downloads": 900, "downloadCount": 17,"category_names":["Tech"]}),
+    )
+    .unwrap();
+    let card = card_from_project(&other);
+    assert_eq!(card.downloads, Some(17));
+    assert_eq!(card.categories.unwrap(), ["Tech"]);
+}

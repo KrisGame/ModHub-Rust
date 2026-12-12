@@ -1,3 +1,5 @@
+import type { Profile } from "../shared/ipc/profiles";
+import { metadataHint } from "./CatalogTarget";
 import { useLayoutEffect, useRef, useState } from "react";
 import { useTranslate } from "../shared/i18n/LocaleProvider";
 import type { Card, Source } from "../shared/ipc/catalog";
@@ -32,17 +34,25 @@ const linkLabels = {
 export default function ProjectPage({
   card,
   onBack,
+  initialVersions = false,
+  target,
+  initialKey,
   onAddToDraft,
   draftProjectKeys,
 }: {
   card: CatalogCard;
   onBack: () => void;
+  initialVersions?: boolean;
+  target?: Profile;
+  initialKey?: string;
   onAddToDraft?: (item: DraftSelection) => void;
   draftProjectKeys?: ReadonlySet<string>;
 }) {
   const t = useTranslate();
   const [selection, setSelection] = useState({
-    source: card.id.source,
+    source:
+      card.listings?.find((item) => sourceIdKey(item.id) === initialKey)?.id
+        .source ?? card.id.source,
     activation: 0,
   });
   const listings = card.listings ?? [card];
@@ -51,16 +61,22 @@ export default function ProjectPage({
   const ref = useRef<HTMLHeadingElement>(null);
   useLayoutEffect(() => {
     ref.current?.focus({ preventScroll: true });
-    window.scrollTo({ top: 0, behavior: "instant" });
+    const panel = ref.current?.closest("dialog");
+    if (panel) panel.scrollTop = 0;
+    else window.scrollTo({ top: 0, behavior: "instant" });
   }, []);
   return (
     <section className="project-page" aria-labelledby="selected-project-title">
-      <button type="button" onClick={onBack}>
-        {t("projectBack")}
-      </button>
-      <h2 id="selected-project-title" tabIndex={-1} ref={ref}>
-        {active.title}
-      </h2>
+      <div className="inspector-heading">
+        <ProjectImagePreview
+          key={active.iconUrl}
+          url={active.iconUrl}
+          className="project-icon"
+        />
+        <h2 id="selected-project-title" tabIndex={-1} ref={ref}>
+          {active.title}
+        </h2>
+      </div>
       <div
         className="project-actions"
         role="group"
@@ -86,16 +102,31 @@ export default function ProjectPage({
           </button>
         ))}
       </div>
+      {target && (
+        <small>
+          {target.name} · {t(metadataHint(active, target))} ·{" "}
+          {t(
+            target.loader === "vanilla"
+              ? "discoveryVanilla"
+              : "discoveryMetadata",
+          )}
+        </small>
+      )}
       {listings.map((listing) => (
         <div key={sourceIdKey(listing.id)} hidden={listing !== active}>
           <SourceProject
             listing={listing}
+            initialVersions={initialVersions}
+            target={target}
             activation={listing === active ? selection.activation : null}
             onAddToDraft={onAddToDraft}
             inDraft={draftProjectKeys?.has(sourceIdKey(listing.id)) ?? false}
           />
         </div>
       ))}
+      <button type="button" onClick={onBack}>
+        {t("projectBack")}
+      </button>
     </section>
   );
 }
@@ -103,20 +134,33 @@ export default function ProjectPage({
 export function SourceProject({
   listing,
   activation = 0,
+  initialVersions = false,
+  target,
   onAddToDraft,
   inDraft = false,
 }: {
   listing: Card;
   activation?: number | null;
+  initialVersions?: boolean;
+  target?: Profile;
   onAddToDraft?: (item: DraftSelection) => void;
   inDraft?: boolean;
 }) {
   const t = useTranslate();
   const [tab, setTab] = useState<"overview" | "versions" | "gallery">(
-    "overview",
+    initialVersions ? "versions" : "overview",
   );
-  const [visitedVersions, setVisitedVersions] = useState(false);
-  const [filters, setFilters] = useState({ game: "", loader: "", channel: "" });
+  const [visitedVersions, setVisitedVersions] = useState(initialVersions);
+  const [filters, setFilters] = useState({
+    game: target?.game_version ?? "",
+    loader:
+      target &&
+      target.loader !== "vanilla" &&
+      (listing.kind === "mod" || listing.kind === "modpack")
+        ? target.loader
+        : "",
+    channel: "",
+  });
   const [version, setVersion] = useState<ProjectVersion>();
   const [file, setFile] = useState<string>();
   const lastOffset = useRef(0);
@@ -128,10 +172,15 @@ export function SourceProject({
   return (
     <>
       <div className="project-header">
-        <ProjectImagePreview key={icon} url={icon} className="project-icon" />
+        {!listing.iconUrl && icon && (
+          <ProjectImagePreview key={icon} url={icon} className="project-icon" />
+        )}
         <div>
           <p>
-            {[project.author, project.kind && t(kindLabels[project.kind])]
+            {[
+              project.author ?? listing.author,
+              project.kind && t(kindLabels[project.kind]),
+            ]
               .filter(Boolean)
               .join(" · ")}
           </p>
@@ -289,7 +338,7 @@ function ProjectOverview({
               ) : (
                 member.name
               )}
-              {member.role && <> � {member.role}</>}
+              {member.role && <> · {member.role}</>}
             </li>
           ))}
         </ul>

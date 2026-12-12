@@ -732,42 +732,14 @@ fn project_details(
                     })
                     .collect(),
             ),
-            categories: if source == Source::Curseforge {
-                meta.get("category_names")
-                    .and_then(|value| value.as_array())
-                    .map(|items| {
-                        items
-                            .iter()
-                            .filter_map(|value| value.as_str())
-                            .take(64)
-                            .map(|name| bounded_text(name, 120))
-                            .collect()
-                    })
-            } else {
-                project.categories.as_ref().map(|items| {
-                    items
-                        .iter()
-                        .filter_map(|item| match &item.0 {
-                            SourceId::Modrinth(key) => Some(bounded_text(key.as_str(), 120)),
-                            _ => None,
-                        })
-                        .take(64)
-                        .collect()
-                })
-            },
+            categories: listing_categories(project),
             game_versions: (source == Source::Modrinth)
                 .then(|| project.game_versions.clone())
                 .flatten(),
             loaders: (source == Source::Modrinth)
                 .then(|| project.loaders.clone())
                 .flatten(),
-            downloads: meta
-                .get(if source == Source::Modrinth {
-                    "downloads"
-                } else {
-                    "downloadCount"
-                })
-                .and_then(|value| value.as_u64()),
+            downloads: listing_downloads(project),
             client_side: metadata_text(meta, "client_side", 80),
             server_side: metadata_text(meta, "server_side", 80),
             license: project
@@ -819,6 +791,45 @@ pub(crate) fn safe_project_link(raw: &str) -> Option<String> {
         && url.username().is_empty()
         && url.password().is_none())
     .then(|| url.into())
+}
+
+pub(super) fn listing_categories(project: &Project) -> Option<Vec<String>> {
+    let source = project.id.0.source();
+    let meta = &project.provenance.source_metadata;
+    if source == Source::Curseforge {
+        meta.get("category_names")
+            .and_then(|value| value.as_array())
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|value| value.as_str())
+                    .take(64)
+                    .map(|name| bounded_text(name, 120))
+                    .collect()
+            })
+    } else {
+        project.categories.as_ref().map(|items| {
+            items
+                .iter()
+                .filter_map(|item| match &item.0 {
+                    SourceId::Modrinth(key) => Some(bounded_text(key.as_str(), 120)),
+                    _ => None,
+                })
+                .take(64)
+                .collect()
+        })
+    }
+}
+
+pub(super) fn listing_downloads(project: &Project) -> Option<u64> {
+    let source = project.id.0.source();
+    let meta = &project.provenance.source_metadata;
+    meta.get(match source {
+        Source::Modrinth => "downloads",
+        Source::Curseforge => "downloadCount",
+        Source::Local => return None,
+    })
+    .and_then(|value| value.as_u64())
 }
 
 #[cfg(test)]

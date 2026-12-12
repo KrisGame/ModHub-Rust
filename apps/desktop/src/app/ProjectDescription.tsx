@@ -148,7 +148,7 @@ export function ProjectDescription({
         ]}
         components={{
           a: ({ href, children }) =>
-            href ? (
+            href && children ? (
               <ProjectLink url={href}>{children}</ProjectLink>
             ) : (
               <>{children}</>

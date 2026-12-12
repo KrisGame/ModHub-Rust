@@ -26,8 +26,8 @@ export function projectKey(card: CatalogCard): string {
 export function catalogLayout(view: CatalogView, width: number): Layout {
   if (view === "grid")
     return {
-      columns: Math.max(1, Math.min(4, Math.floor((width + 8) / 232))),
-      stride: 144,
+      columns: Math.max(1, Math.min(4, Math.floor((width + 8) / 274))),
+      stride: 202,
     };
   return { columns: 1, stride: view === "list" ? 80 : 56 };
 }

@@ -1,3 +1,4 @@
+import type { Profile } from "../shared/ipc/profiles";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AppError } from "../shared/ipc/app-error";
 import { sourceIdKey } from "../shared/ipc/catalog";
@@ -39,6 +40,7 @@ export interface DraftSelection {
 export interface DraftState {
   revision: string;
   profileId: string | null;
+  loaderVersion?: string | null;
   gameVersion: string;
   loader: PreviewLoader;
   side: PreviewSide | null;
@@ -101,6 +103,7 @@ export function buildPreviewRequest(state: DraftState): PreviewRequest {
   return {
     revision: state.revision,
     profile_id: state.profileId,
+    loader_version: state.loaderVersion,
     game_version: state.gameVersion.trim() || "1.21.1",
     loader: state.loader,
     side: state.side,
@@ -225,6 +228,7 @@ export interface DraftPreviewModel {
   addSelection: (item: DraftSelection) => void;
   removeSelection: (projectKey: string) => void;
   clearDraft: () => void;
+  targetProfile: (profile?: Profile) => void;
   setGameVersion: (value: string) => void;
   setLoader: (value: PreviewLoader) => void;
   setSide: (value: PreviewSide | null) => void;
@@ -243,8 +247,27 @@ export interface DraftPreviewModel {
   retry: () => void;
 }
 
+export function retargetDraft(
+  prev: DraftState,
+  profile?: Pick<Profile, "game_version" | "loader" | "id" | "loader_version">,
+): DraftState {
+  return {
+    ...prev,
+    profileId: profile?.id ?? null,
+    gameVersion: profile?.game_version ?? prev.gameVersion,
+    loader:
+      profile && profile.loader !== "vanilla" ? profile.loader : prev.loader,
+    loaderVersion: profile?.loader_version ?? null,
+    datapackWorld: "",
+    removals: [],
+    relationshipChoices: [],
+    confirmations: [],
+  };
+}
+
 export function useDraftPreview(
   initial?: Partial<DraftState>,
+  suspended = false,
 ): DraftPreviewModel {
   const [draft, setDraft] = useState<DraftState>(() =>
     createInitialDraftState(initial),
@@ -319,7 +342,7 @@ export function useDraftPreview(
   }, [draft.profileId, cancelInFlight]);
 
   useEffect(() => {
-    if (!hasPreviewInputs(draft)) {
+    if (suspended || !hasPreviewInputs(draft)) {
       cancelInFlight();
       seqRef.current += 1;
       setPlan(null);
@@ -357,7 +380,7 @@ export function useDraftPreview(
         setStatus("error");
       }
     });
-  }, [draft, trigger, cancelInFlight]);
+  }, [draft, trigger, cancelInFlight, suspended]);
 
   const mutateWithFreshRevision = useCallback(
     (updater: (prev: DraftState) => DraftState) => {
@@ -370,6 +393,12 @@ export function useDraftPreview(
     [],
   );
 
+  const targetProfile = useCallback(
+    (profile?: Profile) => {
+      mutateWithFreshRevision((prev) => retargetDraft(prev, profile));
+    },
+    [mutateWithFreshRevision],
+  );
   const addSelection = useCallback(
     (item: DraftSelection) => {
       mutateWithFreshRevision((prev) => {
@@ -587,6 +616,7 @@ export function useDraftPreview(
     addSelection,
     removeSelection,
     clearDraft,
+    targetProfile,
     setGameVersion,
     setLoader,
     setSide,
