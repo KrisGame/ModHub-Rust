@@ -17,6 +17,8 @@ fn main() {
             "close_project_view",
             "open_project_link",
             "preview_installation",
+            "apply_installation",
+            "cancel_installation",
             "cancel_installation_preview",
             "verify_preview_freshness",
             "get_build_draft",

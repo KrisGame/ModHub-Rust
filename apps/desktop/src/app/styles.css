@@ -623,3 +623,86 @@ dd {
   margin: 0;
   word-break: break-word;
 }
+
+.preview-panel:has(.preview-body) {
+  overflow: visible;
+}
+.preview-panel:has(.preview-body) .preview-summary-bar {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--surface);
+  border-radius: inherit;
+}
+.install-progress,
+.install-actions {
+  display: grid;
+  min-width: 0;
+  gap: var(--density-gap);
+}
+.install-progress progress {
+  max-width: 100%;
+  accent-color: var(--accent);
+}
+.install-split {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: var(--density-gap);
+  align-items: start;
+}
+.install-actions,
+.install-review {
+  max-height: 40vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.install-actions button[aria-pressed] {
+  text-align: start;
+  display: grid;
+  gap: 0.25rem;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  min-width: 0;
+}
+.install-actions button[aria-pressed="true"] {
+  border-color: var(--accent);
+  box-shadow: inset 3px 0 var(--accent);
+}
+.install-actions small {
+  color: var(--muted);
+}
+.install-split .preview-action {
+  border-inline-start: 3px solid var(--accent);
+}
+.install-primary:enabled {
+  background: var(--accent);
+  color: var(--surface);
+}
+@media (max-width: 760px) {
+  .install-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .preview-panel:has(.preview-body) .preview-summary-bar {
+    position: static;
+  }
+  .install-actions {
+    max-height: 30vh;
+  }
+}
+
+.preview-list-item:has(select) {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
+.preview-body > details > summary {
+  cursor: pointer;
+  padding-block: var(--density-gap);
+}
+.preview-panel,
+.preview-body > * {
+  min-width: 0;
+}
+@media (max-width: 850px) {
+  .preview-list-item:has(select) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

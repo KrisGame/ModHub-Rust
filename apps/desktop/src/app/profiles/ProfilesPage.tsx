@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useEffect, useCallback, useMemo, useState } from "react";
 import { useLocale, useTranslate } from "../../shared/i18n/LocaleProvider";
 import type { AppError } from "../../shared/ipc/app-error";
 import { getProfile, listProfiles } from "../../shared/ipc/profiles";
@@ -50,6 +50,11 @@ export function ProfilesPage({
     request: ProfileDialogRequest;
   }>();
   const refresh = useCallback(() => setEpoch((value) => value + 1), []);
+  useEffect(() => {
+    window.addEventListener("modhub:installation-settled", refresh);
+    return () =>
+      window.removeEventListener("modhub:installation-settled", refresh);
+  }, [refresh]);
   const recovery = useProfileRecovery(refresh);
   const libraryActive = visible && profileId === null;
   const route = profileId === null ? "#profiles" : profileRoute(profileId);

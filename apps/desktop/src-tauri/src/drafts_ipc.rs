@@ -139,7 +139,14 @@ pub(crate) async fn import_local_content(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ExpectedDraft {
+    revision: Option<Uuid>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SaveDraftArgs {
+    expected: Option<ExpectedDraft>,
     draft: SaveDraftInput,
 }
 
@@ -198,7 +205,15 @@ pub(crate) async fn save_build_draft(
 ) -> Result<PersistentDraft, AppError> {
     let args: SaveDraftArgs = parse(request, "save_build_draft")?;
     let storage = state.inner().as_ref().map_err(Clone::clone)?;
-    storage.drafts().save(args.draft).await
+    match args.expected {
+        Some(expected) => {
+            storage
+                .drafts()
+                .save_checked(args.draft, Some(expected.revision))
+                .await
+        }
+        None => storage.drafts().save(args.draft).await,
+    }
 }
 
 #[tauri::command]

@@ -600,7 +600,9 @@ function isMigrationPreview(
   );
 }
 
-function isTransactionView(value: unknown): value is InstallTransactionView {
+export function isTransactionView(
+  value: unknown,
+): value is InstallTransactionView {
   return (
     isRecord(value) &&
     typeof value.transaction_id === "string" &&

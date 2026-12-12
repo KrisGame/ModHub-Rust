@@ -8,13 +8,26 @@ pub(super) fn version_assessment(
 ) -> Assessment {
     let subject = Subject::Version(version.id.clone());
     let mut records = inputs.metadata.get(&subject).cloned().unwrap_or_default();
+    // A distribution marker on a verified pack is not a mod loader.
+    let marker = match records.first().and_then(|m| m.kind.as_ref()) {
+        Some(crate::providers::ContentKind::ResourcePack) => Some("minecraft"),
+        Some(crate::providers::ContentKind::DataPack) => Some("datapack"),
+        _ => None,
+    };
+    let loaders = version.loaders.clone().filter(|items| {
+        !marker.is_some_and(|expected| {
+            items
+                .iter()
+                .all(|l| matches!(l,Loader::Other(value) if value==expected))
+        })
+    });
     records.push(Metadata {
         game_versions: if version.project.0.source() == Source::Local {
             None
         } else {
             version.game_versions.clone()
         },
-        loaders: version.loaders.clone(),
+        loaders,
         ..Default::default()
     });
     assess(subject, environment, &records)

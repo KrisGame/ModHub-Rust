@@ -1,3 +1,4 @@
+import type { DraftRelationshipChoice } from "../shared/ipc/drafts";
 import type { Profile } from "../shared/ipc/profiles";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AppError } from "../shared/ipc/app-error";
@@ -18,6 +19,7 @@ import type {
   ContentKind,
   FileId,
   InstallPlanDto,
+  PinMode,
   PreviewLoader,
   PreviewPolicyInput,
   PreviewRequest,
@@ -28,6 +30,7 @@ import type {
 import type { VersionId } from "../shared/ipc/project";
 
 export interface DraftSelection {
+  pin?: PinMode;
   project: ProjectId;
   version: VersionId;
   file: FileId | null;
@@ -42,12 +45,12 @@ export interface DraftState {
   profileId: string | null;
   loaderVersion?: string | null;
   gameVersion: string;
-  loader: PreviewLoader;
+  loader: PreviewLoader | "vanilla";
   side: PreviewSide | null;
   datapackWorld: string;
   selections: DraftSelection[];
   policy: PreviewPolicyInput;
-  relationshipChoices: RelationshipChoiceDto[];
+  relationshipChoices: DraftRelationshipChoice[];
   removals: RemovalRequestInput[];
   confirmations: ConfirmationTokenDto[];
 }
@@ -105,7 +108,7 @@ export function buildPreviewRequest(state: DraftState): PreviewRequest {
     profile_id: state.profileId,
     loader_version: state.loaderVersion,
     game_version: state.gameVersion.trim() || "1.21.1",
-    loader: state.loader,
+    loader: state.loader === "vanilla" ? { other: "vanilla" } : state.loader,
     side: state.side,
     datapack_world: world.length > 0 ? world : null,
     roots: state.selections.map((item) => ({
@@ -115,7 +118,14 @@ export function buildPreviewRequest(state: DraftState): PreviewRequest {
       kind: item.kind,
     })),
     policy: state.policy,
-    relationship_choices: state.relationshipChoices,
+    relationship_choices: state.relationshipChoices.map(
+      ({ origin, target, kind, context }) => ({
+        origin,
+        target,
+        kind,
+        context,
+      }),
+    ),
     removals: state.removals,
     confirmations: state.confirmations,
   };
@@ -238,7 +248,7 @@ export interface DraftPreviewModel {
   setPreferredSource: (source: Source | null) => void;
   setAllowSourceAlternatives: (value: boolean) => void;
   setReplaceCompatibleInstalled: (value: boolean) => void;
-  toggleRelationshipChoice: (choice: RelationshipChoiceDto) => void;
+  toggleRelationshipChoice: (choice: DraftRelationshipChoice) => void;
   applyAlternative: (alternative: AlternativeDto) => void;
   confirmAction: (token: ConfirmationTokenDto) => void;
   requestRemoval: (key: string) => void;
@@ -255,8 +265,7 @@ export function retargetDraft(
     ...prev,
     profileId: profile?.id ?? null,
     gameVersion: profile?.game_version ?? prev.gameVersion,
-    loader:
-      profile && profile.loader !== "vanilla" ? profile.loader : prev.loader,
+    loader: profile?.loader ?? prev.loader,
     loaderVersion: profile?.loader_version ?? null,
     datapackWorld: "",
     removals: [],
@@ -265,10 +274,35 @@ export function retargetDraft(
   };
 }
 
+export function withCatalogSelection(
+  prev: DraftState,
+  item: DraftSelection,
+): DraftState {
+  const key = sourceIdKey(item.project);
+  const existing = prev.selections.findIndex(
+    (entry) => sourceIdKey(entry.project) === key,
+  );
+  const selections =
+    existing >= 0
+      ? prev.selections.map((entry, i) =>
+          i === existing ? { ...item, pin: item.pin ?? entry.pin } : entry,
+        )
+      : [...prev.selections, item];
+  return {
+    ...prev,
+    selections,
+    relationshipChoices: prev.relationshipChoices.filter(
+      (c) => sourceIdKey(c.origin.project) !== key,
+    ),
+    confirmations: [],
+  };
+}
+
 export function useDraftPreview(
   initial?: Partial<DraftState>,
   suspended = false,
-): DraftPreviewModel {
+  savedRevision?: string,
+) {
   const [draft, setDraft] = useState<DraftState>(() =>
     createInitialDraftState(initial),
   );
@@ -297,7 +331,7 @@ export function useDraftPreview(
 
   useEffect(() => {
     const profileId = draft.profileId;
-    if (!profileId) return;
+    if (!profileId || suspended) return;
     let disposed = false;
     let unsubscribe: (() => void) | undefined;
     let watchId: string | undefined;
@@ -339,13 +373,19 @@ export function useDraftPreview(
       unsubscribe?.();
       if (watchId) void watchProfileContent(null, watchId);
     };
-  }, [draft.profileId, cancelInFlight]);
+  }, [draft.profileId, cancelInFlight, suspended]);
 
   useEffect(() => {
+    if (savedRevision !== undefined && draft.revision !== savedRevision) {
+      cancelInFlight();
+      seqRef.current++;
+      setRecalculating(false);
+      return;
+    }
     if (suspended || !hasPreviewInputs(draft)) {
       cancelInFlight();
       seqRef.current += 1;
-      setPlan(null);
+      if (!suspended) setPlan(null);
       setStatus("idle");
       setRecalculating(false);
       setError(null);
@@ -360,7 +400,12 @@ export function useDraftPreview(
     setRecalculating(true);
     setStatus((current) => (current === "ready" ? "ready" : "loading"));
 
-    void previewInstallation(request).then((result) => {
+    void previewInstallation(
+      request,
+      draft.profileId
+        ? draft.selections.map((s) => s.pin ?? "none")
+        : undefined,
+    ).then((result) => {
       // Discard late / superseded responses strictly.
       if (seq !== seqRef.current) return;
       inFlightRevisionRef.current = null;
@@ -380,7 +425,7 @@ export function useDraftPreview(
         setStatus("error");
       }
     });
-  }, [draft, trigger, cancelInFlight, suspended]);
+  }, [draft, trigger, cancelInFlight, suspended, savedRevision]);
 
   const mutateWithFreshRevision = useCallback(
     (updater: (prev: DraftState) => DraftState) => {
@@ -393,6 +438,26 @@ export function useDraftPreview(
     [],
   );
 
+  const restoreDraft = useCallback(
+    (state: DraftState) => {
+      cancelInFlight();
+      seqRef.current++;
+      setDraft(state);
+      setPlan(null);
+      setStatus("idle");
+      setError(null);
+      setRecalculating(false);
+    },
+    [cancelInFlight],
+  );
+  function setPin(key: string, pin: PinMode) {
+    mutateWithFreshRevision((prev) => ({
+      ...prev,
+      selections: prev.selections.map((item) =>
+        sourceIdKey(item.project) === key ? { ...item, pin } : item,
+      ),
+    }));
+  }
   const targetProfile = useCallback(
     (profile?: Profile) => {
       mutateWithFreshRevision((prev) => retargetDraft(prev, profile));
@@ -401,19 +466,7 @@ export function useDraftPreview(
   );
   const addSelection = useCallback(
     (item: DraftSelection) => {
-      mutateWithFreshRevision((prev) => {
-        const key = sourceIdKey(item.project);
-        const existing = prev.selections.findIndex(
-          (entry) => sourceIdKey(entry.project) === key,
-        );
-        const selections =
-          existing >= 0
-            ? prev.selections.map((entry, idx) =>
-                idx === existing ? item : entry,
-              )
-            : [...prev.selections, item];
-        return { ...prev, selections };
-      });
+      mutateWithFreshRevision((prev) => withCatalogSelection(prev, item));
     },
     [mutateWithFreshRevision],
   );
@@ -422,6 +475,9 @@ export function useDraftPreview(
     (projectKey: string) => {
       mutateWithFreshRevision((prev) => ({
         ...prev,
+        relationshipChoices: prev.relationshipChoices.filter(
+          (c) => sourceIdKey(c.origin.project) !== projectKey,
+        ),
         selections: prev.selections.filter(
           (entry) => sourceIdKey(entry.project) !== projectKey,
         ),
@@ -435,6 +491,8 @@ export function useDraftPreview(
     seqRef.current += 1;
     setDraft((prev) =>
       createInitialDraftState({
+        profileId: prev.profileId,
+        loaderVersion: prev.loaderVersion,
         gameVersion: prev.gameVersion,
         loader: prev.loader,
         side: prev.side,
@@ -449,28 +507,48 @@ export function useDraftPreview(
 
   const setGameVersion = useCallback(
     (value: string) => {
-      mutateWithFreshRevision((prev) => ({ ...prev, gameVersion: value }));
+      mutateWithFreshRevision((prev) => ({
+        ...prev,
+        removals: [],
+        relationshipChoices: [],
+        gameVersion: value,
+      }));
     },
     [mutateWithFreshRevision],
   );
 
   const setLoader = useCallback(
     (value: PreviewLoader) => {
-      mutateWithFreshRevision((prev) => ({ ...prev, loader: value }));
+      mutateWithFreshRevision((prev) => ({
+        ...prev,
+        removals: [],
+        relationshipChoices: [],
+        loader: value,
+      }));
     },
     [mutateWithFreshRevision],
   );
 
   const setSide = useCallback(
     (value: PreviewSide | null) => {
-      mutateWithFreshRevision((prev) => ({ ...prev, side: value }));
+      mutateWithFreshRevision((prev) => ({
+        ...prev,
+        removals: [],
+        relationshipChoices: [],
+        side: value,
+      }));
     },
     [mutateWithFreshRevision],
   );
 
   const setDatapackWorld = useCallback(
     (value: string) => {
-      mutateWithFreshRevision((prev) => ({ ...prev, datapackWorld: value }));
+      mutateWithFreshRevision((prev) => ({
+        ...prev,
+        removals: [],
+        relationshipChoices: [],
+        datapackWorld: value,
+      }));
     },
     [mutateWithFreshRevision],
   );
@@ -526,7 +604,7 @@ export function useDraftPreview(
   );
 
   const toggleRelationshipChoice = useCallback(
-    (choice: RelationshipChoiceDto) => {
+    (choice: DraftRelationshipChoice) => {
       const key = relationshipChoiceKey(choice);
       mutateWithFreshRevision((prev) => {
         const exists = prev.relationshipChoices.some(
@@ -610,6 +688,8 @@ export function useDraftPreview(
     draft,
     plan,
     isPlanStale,
+    restoreDraft,
+    setPin,
     status,
     recalculating,
     error,

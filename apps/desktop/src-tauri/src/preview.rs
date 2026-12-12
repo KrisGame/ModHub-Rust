@@ -53,6 +53,9 @@ use uuid::Uuid;
 
 use crate::storage::Storage;
 
+mod execution;
+pub(crate) use execution::ApplyArgs;
+
 const MAX_ROOTS: usize = 64;
 const MAX_REMOVALS: usize = 64;
 const MAX_CONFIRMATIONS: usize = 64;
@@ -70,6 +73,7 @@ struct ActivePreview {
 
 #[derive(Default)]
 pub(crate) struct PreviewService {
+    execution: Mutex<execution::Execution>,
     next_run_id: AtomicU64,
     active: Mutex<Option<ActivePreview>>,
     closed: CancellationToken,
@@ -87,6 +91,7 @@ impl PreviewService {
     pub(crate) fn cancel(&self, revision: Uuid, jobs: &JobManager) {
         let job_to_cancel = {
             let mut active = self.active.lock().unwrap();
+            self.execution.lock().unwrap().invalidate(revision);
             if active
                 .as_ref()
                 .is_some_and(|item| item.revision == revision)
@@ -125,6 +130,19 @@ impl PreviewService {
         storage: Option<Storage>,
         jobs: &JobManager,
     ) -> Result<InstallPlanDto, AppError> {
+        self.run_workspace(request, providers, memberships, storage, jobs, None)
+            .await
+    }
+
+    pub(crate) async fn run_workspace(
+        &self,
+        request: PreviewRequest,
+        providers: Vec<Arc<dyn ContentProvider>>,
+        memberships: Vec<Membership>,
+        storage: Option<Storage>,
+        jobs: &JobManager,
+        pins: Option<Vec<PinModeDto>>,
+    ) -> Result<InstallPlanDto, AppError> {
         if self.closed.is_cancelled() {
             return Err(AppError::new(
                 ErrorCode::ProviderCancelled,
@@ -144,6 +162,7 @@ impl PreviewService {
 
         let previous_job = {
             let mut active = self.active.lock().unwrap();
+            self.execution.lock().unwrap().clear();
             let prev = active.replace(ActivePreview {
                 run_id,
                 revision,
@@ -159,7 +178,7 @@ impl PreviewService {
             let _ = jobs.cancel(job_id);
         }
 
-        let (tx, rx) = oneshot::channel::<Result<InstallPlanDto, AppError>>();
+        let (tx, rx) = oneshot::channel::<Result<execution::PreviewResult, AppError>>();
         let op_cancel = cancel.clone();
         let start_result = jobs.start(move |ctx| async move {
             ctx.report_progress(JobProgress::Indeterminate);
@@ -178,8 +197,9 @@ impl PreviewService {
                 c2.cancel();
             });
 
-            let result = execute_validated_preview(
-                &validated,
+            let result = execution::prepare(
+                validated,
+                pins,
                 &providers,
                 &memberships,
                 storage.as_ref(),
@@ -234,7 +254,7 @@ impl PreviewService {
             }
         };
 
-        let result = match rx.await {
+        let mut result = match rx.await {
             Ok(res) => res,
             Err(_) => Err(AppError::new(
                 ErrorCode::ProviderCancelled,
@@ -246,6 +266,12 @@ impl PreviewService {
             let mut active = self.active.lock().unwrap();
             if active.as_ref().is_some_and(|item| item.run_id == run_id) {
                 active.take();
+                if let Ok((_, pending)) = &mut result
+                    && let Some(prepared) = pending.take()
+                    && !cancel.is_cancelled()
+                {
+                    self.execution.lock().unwrap().publish(prepared);
+                }
                 true
             } else {
                 false
@@ -260,7 +286,7 @@ impl PreviewService {
             ));
         }
 
-        result
+        result.map(|(dto, _)| dto)
     }
 
     pub(crate) async fn verify_freshness(
@@ -467,7 +493,7 @@ pub(crate) async fn execute_profile_preview_plan(
     AppError,
 > {
     let validated = ValidatedPreviewRequest::validate(request, "preview_installation")?;
-    execute_validated_preview_plan(&validated, providers, memberships, storage, cancel).await
+    execute_validated_preview_plan(&validated, providers, memberships, storage, cancel, None).await
 }
 
 async fn execute_validated_preview_plan(
@@ -476,6 +502,7 @@ async fn execute_validated_preview_plan(
     memberships: &[Membership],
     storage: Option<&Storage>,
     cancel: CancellationToken,
+    workspace: Option<&modhub::drafts::PersistentDraft>,
 ) -> Result<
     (
         InstallPlan,
@@ -557,6 +584,7 @@ async fn execute_validated_preview_plan(
         validated.datapack_world.as_deref(),
     );
 
+    let state_digest = crate::install_engine::bind_workspace(state_digest, workspace)?;
     let provider_refs: Vec<&dyn ContentProvider> = providers.iter().map(|p| p.as_ref()).collect();
     let resolver =
         Resolver::new(provider_refs, ResolveLimits::default()).map_err(AppError::from)?;
@@ -634,7 +662,8 @@ async fn execute_validated_preview(
     cancel: CancellationToken,
 ) -> Result<InstallPlanDto, AppError> {
     let (plan, profile_snapshot, project_kinds, datapack_world) =
-        execute_validated_preview_plan(validated, providers, memberships, storage, cancel).await?;
+        execute_validated_preview_plan(validated, providers, memberships, storage, cancel, None)
+            .await?;
     Ok(project_plan(
         &plan,
         &project_kinds,
@@ -1770,6 +1799,7 @@ pub(crate) struct RejectedConfirmationDto {
 
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct InstallPlanDto {
+    pub plan_id: Option<Uuid>,
     pub revision: Uuid,
     pub status: PlanStatusDto,
     pub environment: PreviewEnvironmentDto,
@@ -1902,6 +1932,7 @@ pub(crate) fn project_plan(
     let estimate = plan.download_estimate();
 
     InstallPlanDto {
+        plan_id: None,
         revision: plan.revision(),
         status: plan.status().into(),
         environment: PreviewEnvironmentDto {

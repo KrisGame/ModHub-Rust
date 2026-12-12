@@ -97,7 +97,23 @@ impl ContentProvider for MockProvider {
         Box::pin(async { Err(SourceError::Unsupported(Operation::Search)) })
     }
 
-    fn project(&self, _id: ProjectId, _cancel: CancellationToken) -> ProviderFuture<'_, Project> {
+    fn project(&self, id: ProjectId, _cancel: CancellationToken) -> ProviderFuture<'_, Project> {
+        if id == mr_project("workspace-pack") {
+            return Box::pin(async move {
+                Ok(Project {
+                    id,
+                    title: "Workspace pack".into(),
+                    slug: None,
+                    summary: None,
+                    kinds: Some(vec![ContentKind::ResourcePack]),
+                    categories: None,
+                    game_versions: None,
+                    loaders: None,
+                    license: None,
+                    provenance: Provenance::default(),
+                })
+            });
+        }
         Box::pin(async { Err(SourceError::Unsupported(Operation::Project)) })
     }
 
@@ -1002,4 +1018,91 @@ impl PlanStatusExt for PlanStatus {
             PlanStatusDto::Blocked => PlanStatus::Blocked,
         }
     }
+}
+
+#[test]
+fn workspace_binds_pin_profile_snapshot_and_consumes_handle_once() {
+    tauri::async_runtime::block_on(async {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = crate::app_paths::AppPaths::from_root(temp.path()).unwrap();
+        let storage = Storage::open(&paths).await.unwrap();
+        let profile = storage
+            .profiles()
+            .create(
+                serde_json::from_value(
+                    json!({"name":"One shot","game_version":"1.21.1","loader":"vanilla"}),
+                )
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        let id = profile.id.as_uuid();
+        let mut pack = mr_details(
+            "workspace-pack",
+            "pack-v1",
+            "1.0",
+            ReleaseChannel::Release,
+            "1.21.1",
+            Loader::Other("minecraft".into()),
+            vec![],
+        );
+        pack.files[0] = make_file(
+            &pack.version.id,
+            "pack.zip",
+            Some(1024),
+            DownloadAccess::Direct {
+                url: "https://cdn.modrinth.com/data/pack/pack.zip".into(),
+            },
+        );
+        let mut request = base_request(vec![PreviewSelectionInput {
+            project: pack.version.project.clone(),
+            version: pack.version.id.clone(),
+            file: Some(pack.files[0].id.clone()),
+            kind: Some(ContentKind::ResourcePack),
+        }]);
+        request.loader = Loader::Other("vanilla".into());
+        request.profile_id = Some(id);
+        request.loader_version = None;
+        request.java_version = None;
+        storage.drafts().save(serde_json::from_value(json!({"profile_id":id,"draft_revision":request.revision,"game_version":"1.21.1","loader":{"other":"vanilla"},"side":"client","selections":[{"project":pack.version.project,"version":pack.version.id,"file":pack.files[0].id,"kind":"resource_pack","pin":"file"}]})).unwrap()).await.unwrap();
+        let providers: Vec<Arc<dyn ContentProvider>> =
+            vec![Arc::new(MockProvider::new(Source::Modrinth, [pack]))];
+        let prepare = |pin| {
+            execution::prepare(
+                ValidatedPreviewRequest::validate(request.clone(), "preview_installation").unwrap(),
+                Some(vec![pin]),
+                &providers,
+                &[],
+                Some(&storage),
+                CancellationToken::new(),
+            )
+        };
+        assert!(prepare(PinModeDto::None).await.is_err());
+        let (dto, pending) = prepare(PinModeDto::File).await.unwrap();
+        assert_eq!(dto.status, PlanStatusDto::FullyResolved);
+        let mut state = execution::Execution::default();
+        state.publish(pending.unwrap());
+        let args = |profile_id| {
+            serde_json::from_value(
+                json!({"profile_id":profile_id,"plan_id":dto.plan_id,"expected":dto.freshness}),
+            )
+            .unwrap()
+        };
+        assert!(
+            state
+                .take(args(Uuid::new_v4()), vec![], CancellationToken::new())
+                .is_err()
+        );
+        assert!(
+            state
+                .take(args(id), vec![], CancellationToken::new())
+                .is_ok()
+        );
+        assert!(
+            state
+                .take(args(id), vec![], CancellationToken::new())
+                .is_err()
+        );
+        storage.close().await;
+    });
 }

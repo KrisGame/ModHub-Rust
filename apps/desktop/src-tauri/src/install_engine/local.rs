@@ -191,6 +191,7 @@ impl InstallEngine {
             source_state: profile.state,
             profile,
             ops: vec![PlannedOpSpec {
+                pin: PinMode::None,
                 op_index: 0,
                 action_kind: InstallOpAction::Replace,
                 is_disable_toggle: false,
@@ -552,6 +553,7 @@ impl InstallEngine {
             source_state: profile.state,
             profile,
             ops: vec![PlannedOpSpec {
+                pin: PinMode::None,
                 op_index: 0,
                 action_kind: InstallOpAction::Install,
                 is_disable_toggle: false,

@@ -160,6 +160,8 @@ pub(crate) struct ProfileMigrationTarget {
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct InstallPlanContext {
+    pub(crate) pins: BTreeMap<ProjectId, PinMode>,
+    pub(crate) workspace: Option<modhub::drafts::PersistentDraft>,
     pub(crate) memberships: Vec<Membership>,
     pub(crate) extra_metadata: BTreeMap<Subject, Vec<CompatMetadata>>,
     pub(crate) extra_observations: Vec<DependencyObservation>,
@@ -223,6 +225,7 @@ struct PlannedOpSpec {
     target_provenance: Option<LockfileProvenance>,
     installed_entry: Option<ProfileInstalledEntry>,
     explicit: bool,
+    pin: PinMode,
     source_rel_path: Option<String>,
     target_rel_path: Option<String>,
     expected_hashes: ExpectedHashes,
@@ -746,6 +749,23 @@ impl InstallEngine {
 
         let profile = self.editable_profile(profile_id, OP).await?;
 
+        if let Some(expected) = &request.context.workspace {
+            let modhub::drafts::DraftLoadOutcome::Loaded(current) = self
+                .0
+                .storage
+                .drafts()
+                .get(Some(request.profile_id))
+                .await?
+            else {
+                return Err(AppError::new(ErrorCode::PlanStale, OP));
+            };
+            if &current.draft != expected
+                || current.draft.draft_revision != request.plan.revision()
+                || current.profile_revision_changed
+            {
+                return Err(AppError::new(ErrorCode::PlanStale, OP));
+            }
+        }
         if let Some(expected_rev) = request.context.expected_profile_revision
             && profile.revision != expected_rev
         {
@@ -1272,7 +1292,13 @@ impl InstallEngine {
             } else {
                 action.target_version_number.clone()
             };
+            let pin = target
+                .as_ref()
+                .and_then(|item| context.pins.get(&item.project))
+                .copied()
+                .unwrap_or_default();
             ops.push(PlannedOpSpec {
+                pin,
                 op_index,
                 action_kind,
                 is_disable_toggle,
@@ -2460,7 +2486,7 @@ impl InstallEngine {
                 filename: file.filename.clone(),
                 enabled: true,
                 origin: InstalledOrigin::Managed,
-                pin: PinMode::None,
+                pin: op.pin,
                 explicit: op.explicit,
                 project: Some(target.project.clone()),
                 version: Some(target.version.clone()),
@@ -2886,6 +2912,7 @@ fn compute_live_freshness(
         Some(&resolved.snapshot.state_fingerprint),
         context.datapack_world.as_deref(),
     );
+    let state_digest = bind_workspace(state_digest, context.workspace.as_ref())?;
     compute_freshness_snapshot_with_state_digest(
         &resolve_request,
         &inputs,
@@ -3065,3 +3092,19 @@ impl AppErrorExt for AppError {
 
 #[cfg(test)]
 mod tests;
+
+// The resolver hashes this context, including target pins, before issuing confirmation tokens.
+pub(crate) fn bind_workspace(
+    digest: Option<String>,
+    draft: Option<&modhub::drafts::PersistentDraft>,
+) -> Result<Option<String>, AppError> {
+    let Some(draft) = draft else {
+        return Ok(digest);
+    };
+    let encoded = serde_json::to_string(draft)
+        .map_err(|_| AppError::invalid_request("preview_installation"))?;
+    Ok(Some(format!(
+        "{}:workspace:{encoded}",
+        digest.unwrap_or_default()
+    )))
+}

@@ -222,7 +222,11 @@ function VersionFiles({
       <div className="project-version-header">
         <h3>{version.name ?? version.number ?? String(version.id.id)}</h3>
         {onAddToDraft && (
-          <button type="button" onClick={() => onAddToDraft({ version, file })}>
+          <button
+            type="button"
+            disabled={!file}
+            onClick={() => onAddToDraft({ version, file })}
+          >
             {t(inDraft ? "previewInDraft" : "previewAddToDraft")}
           </button>
         )}

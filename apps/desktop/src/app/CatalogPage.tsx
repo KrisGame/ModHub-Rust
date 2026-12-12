@@ -24,11 +24,11 @@ import {
 } from "./CatalogFilters";
 import { CatalogResults } from "./CatalogResults";
 import { InstallationPreviewPanel } from "./InstallationPreviewPanel";
-import { useDraftPreview } from "./draft-preview";
+import { useInstallation } from "./useInstallation";
 import { catalogViews } from "./catalog-layout";
 import type { CatalogCard, CatalogView } from "./catalog-layout";
 import { listProfiles, type Profile } from "../shared/ipc/profiles";
-import { SaveDraft, targetFilters } from "./CatalogTarget";
+import { targetFilters } from "./CatalogTarget";
 import { ProjectInspector } from "./ProjectInspector";
 import "./discovery.css";
 import type { Card } from "../shared/ipc/catalog";
@@ -58,10 +58,10 @@ export function CatalogPage({ visible }: { visible: boolean }) {
   const [target, setTarget] = useState<Profile>();
   const [versions, setVersions] = useState(false);
   const vanilla = target?.loader === "vanilla";
-  const draftModel = useDraftPreview(undefined, vanilla);
-  const { targetProfile } = draftModel;
+  const installation = useInstallation(target);
+  const draftModel = installation.model;
   useEffect(() => {
-    if (!visible) return;
+    if (!visible || installation.busy) return;
     let active = true;
     void listProfiles().then((result) => {
       if (!active) return;
@@ -72,18 +72,25 @@ export function CatalogPage({ visible }: { visible: boolean }) {
           : undefined;
         if (
           !current ||
-          current.revision !== target.revision ||
           current.state === "archived" ||
           current.state === "deleting"
         ) {
           setTarget(undefined);
-          targetProfile();
+
           setFilters((previous) => ({
             ...previous,
             gameVersion: undefined,
             loader: undefined,
           }));
 
+          setOpened(undefined);
+        } else if (
+          current.revision !== target.revision &&
+          (current.game_version !== target.game_version ||
+            current.loader !== target.loader ||
+            current.loader_version !== target.loader_version)
+        ) {
+          setTarget(current);
           setOpened(undefined);
         }
       }
@@ -98,7 +105,7 @@ export function CatalogPage({ visible }: { visible: boolean }) {
     return () => {
       active = false;
     };
-  }, [visible, target, targetProfile]);
+  }, [visible, target, installation.busy]);
   const draftProjectKeys = useMemo(
     () =>
       new Set(
@@ -186,6 +193,7 @@ export function CatalogPage({ visible }: { visible: boolean }) {
                 ? `${target.name} · ${target.game_version} · ${target.loader}`
                 : t("discoveryFree")
             }
+            disabled={installation.busy}
             aria-label={t("discoveryTarget")}
             value={target?.id ?? ""}
             onChange={(event) => {
@@ -197,9 +205,6 @@ export function CatalogPage({ visible }: { visible: boolean }) {
                   { ...filters, gameVersion: undefined, loader: undefined },
                   profile,
                 ),
-              );
-              targetProfile(
-                profile?.loader === "vanilla" ? undefined : profile,
               );
             }}
           >
@@ -306,12 +311,6 @@ export function CatalogPage({ visible }: { visible: boolean }) {
               </label>
             ))}
           </fieldset>
-          {!vanilla && draftModel.draft.selections.length > 0 && (
-            <SaveDraft
-              key={draftModel.draft.revision}
-              draft={draftModel.draft}
-            />
-          )}
         </div>
         <details className="discovery-advanced">
           <summary>
@@ -412,23 +411,14 @@ export function CatalogPage({ visible }: { visible: boolean }) {
   );
   return (
     <>
-      {!vanilla && (
-        <InstallationPreviewPanel
-          model={{
-            ...draftModel,
-            clearDraft: () => {
-              draftModel.clearDraft();
-              if (target) {
-                setTarget(undefined);
-                changeFilters({
-                  ...filters,
-                  gameVersion: undefined,
-                  loader: undefined,
-                });
-              }
-            },
-          }}
-        />
+      {installation.ready && (
+        <InstallationPreviewPanel model={draftModel} workspace={installation} />
+      )}
+      {installation.failed && (
+        <p role="alert">
+          {t("discoverySaveError")}{" "}
+          <button onClick={installation.reload}>{t("workspaceReload")}</button>
+        </p>
       )}
       <div className="discovery" data-open={!!project}>
         {catalog}
@@ -442,7 +432,13 @@ export function CatalogPage({ visible }: { visible: boolean }) {
                 initialKey={opened}
                 card={project}
                 onBack={() => setOpened(undefined)}
-                onAddToDraft={vanilla ? undefined : draftModel.addSelection}
+                onAddToDraft={
+                  !installation.ready ||
+                  installation.busy ||
+                  installation.failed
+                    ? undefined
+                    : draftModel.addSelection
+                }
                 draftProjectKeys={draftProjectKeys}
               />
             </Suspense>

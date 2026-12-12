@@ -164,7 +164,7 @@ export interface PreviewRequest {
   revision: string;
   profile_id?: string | null;
   game_version: string;
-  loader: PreviewLoader;
+  loader: PreviewLoader | { other: string };
   loader_version?: string | null;
   java_version?: string | null;
   side?: PreviewSide | null;
@@ -361,6 +361,7 @@ export interface DownloadEstimateDto {
 }
 
 export interface InstallPlanDto {
+  plan_id?: string | null;
   revision: string;
   status: PlanStatus;
   environment: {
@@ -394,6 +395,7 @@ function isPlanDto(value: unknown): value is InstallPlanDto {
   const obj = value as Record<string, unknown>;
   return (
     typeof obj.revision === "string" &&
+    (obj.plan_id == null || typeof obj.plan_id === "string") &&
     (obj.status === "fully_resolved" ||
       obj.status === "partially_resolved" ||
       obj.status === "blocked") &&
@@ -409,9 +411,13 @@ function isPlanDto(value: unknown): value is InstallPlanDto {
 
 export async function previewInstallation(
   request: PreviewRequest,
+  pins?: PinMode[],
 ): Promise<IpcResult<InstallPlanDto>> {
   try {
-    const data = await invoke<unknown>("preview_installation", { request });
+    const data = await invoke<unknown>(
+      "preview_installation",
+      pins ? { request, pins } : { request },
+    );
     if (!isPlanDto(data)) {
       return { ok: false, error: createAppError("PROVIDER_INVALID_RESPONSE") };
     }

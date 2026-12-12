@@ -18,6 +18,8 @@
     "allow-close-project-view",
     "allow-open-project-link",
     "allow-preview-installation",
+    "allow-apply-installation",
+    "allow-cancel-installation",
     "allow-cancel-installation-preview",
     "allow-verify-preview-freshness",
     "allow-get-build-draft",

@@ -111,20 +111,24 @@ Rust возвращает `INVALID_REQUEST` и `error.invalid_request` для л
 
 | Команда | Payload | Результат |
 |---|---|---|
-| `preview_installation` | `{ request: PreviewRequest }` (`profile_id?`, корни, политики, выборы связей, удаления, подтверждения) | `InstallPlanDto` (статус, действия, целевые каталоги, зависимости, конфликты, альтернативы, ручные маршруты, `download_estimate`, `freshness`, `orphan_suggestions`, `rejected_confirmations`, `profile_snapshot?`) |
+| `preview_installation` | `{ request: PreviewRequest, pins?: PinMode[] }` (`profile_id?`, корни, политики, выборы связей, удаления, подтверждения) | `InstallPlanDto` (статус, действия, целевые каталоги, зависимости, конфликты, альтернативы, ручные маршруты, `download_estimate`, `freshness`, `orphan_suggestions`, `rejected_confirmations`, `profile_snapshot?`) |
+| `apply_installation` | `{ plan_id, profile_id, expected: FreshnessSnapshotDto }` | `InstallTransactionView` или ошибка. Успех требует completed и finalized |
+| `cancel_installation` | `{ plan_id, transaction_id }` | Признак принятия запроса отмены на допустимой стадии |
 | `cancel_installation_preview` | `{ revision }` | Отмена активного расчёта предпросмотра по UUID v4 |
 | `verify_preview_freshness` | `{ request: VerifyFreshnessRequest }` | `{ fresh, current, reasons }` — проверка актуальности `FreshnessSnapshot` (с привязкой `datapack_world` и live-снимка профиля при наличии `profile_id`) |
 
-`PreviewService` запускает расчёт через `JobManager`, отменяет предыдущий незавершённый расчёт при новом запросе и защищает активный слот по `run_id`, а при `profile_id` выполняет повторную проверку согласованности профиля, lockfile и каталогов до и после `Resolver`. Сырые поля `source_metadata` провайдеров, абсолютные пути хоста и секреты исключены из ответа. Кнопка установки/создания профиля в UI отключена до завершения транзакционного установщика E07.
+`PreviewService` запускает расчёт через `JobManager`, отменяет предыдущий незавершённый расчёт при новом запросе и защищает активный слот по `run_id`, а при `profile_id` выполняет повторную проверку согласованности профиля, lockfile и каталогов до и после `Resolver`. Сырые поля `source_metadata` провайдеров, абсолютные пути хоста и секреты исключены из ответа. В 08E только для сохранённого профильного черновика с массивом закреплений в порядке корней доступен одноразовый `plan_id` (UUID, до 300 секунд). Значение отсутствует или равно null при отсутствии исполнимых изменений. Без массива сохраняется предпросмотр E06. Для Vanilla используется `{other: "vanilla"}`. Действия привязаны к клиенту Java Edition. Отдельная команда E06 проверки актуальности не авторизует применение. При применении снимок с содержимым черновика сверяет сам InstallEngine. Прогресс приходит через `install:changed`. Событие завершения само по себе не подтверждает успех запроса.
 
 ## Долговечный черновик и снимок профиля
+
+С 08E для замены обязательно передать UUID текущей записи в `expected.revision` и новый UUID в `draft.draft_revision`. Пропуск expected и null в revision допускают только создание. Сверка и запись выполняются в одной транзакции SQLite. Устаревший запрос получает `PLAN_STALE`. После загрузки черновика клиент пересчитывает план, подтверждения не сохраняются.
 
 Команды доступны только локальному WebView окна `main`, валидируют UUID v4 и используют `#[serde(deny_unknown_fields)]`. Новые файловые разрешения Tauri не добавляются.
 
 | Команда | Payload | Результат |
 |---|---|---|
 | `get_build_draft` | `{ profile_id?: Uuid }` | `DraftLoadOutcome`: `not_found`, `loaded` (`draft`, `profile_revision_changed`, `current_profile_revision`, `recalculation_required: true`), `unsupported_version` или `corrupted` |
-| `save_build_draft` | `{ draft: SaveDraftInput }` | Сохранённый `PersistentDraft` с `schema_version: 1` и доверенной `profile_revision` (подтверждения и запрещённые поля провайдеров отклоняются как `INVALID_REQUEST`) |
+| `save_build_draft` | `{ draft: SaveDraftInput, expected?: {revision: UUID | null} }` | Сохранённый `PersistentDraft` с `schema_version: 1` и доверенной `profile_revision` (подтверждения и запрещённые поля провайдеров отклоняются как `INVALID_REQUEST`) |
 | `delete_build_draft` | `{ profile_id?: Uuid }` | `{ deleted: boolean }` |
 | `get_profile_snapshot` | `{ profile_id: Uuid }` | Read-only `ProfileInstalledSnapshot` (`lockfile`, `entries`, `counts`, `warnings`, `complete`, `stale`, `truncated`, `state_fingerprint`) с относительными путями без путей хоста и секретов |
 

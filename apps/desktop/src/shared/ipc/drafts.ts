@@ -157,9 +157,15 @@ export async function getBuildDraft(
 
 export async function saveBuildDraft(
   draft: SaveDraftInput,
+  expected?: string | null,
 ): Promise<IpcResult<PersistentDraft>> {
   try {
-    const data = await invoke<unknown>("save_build_draft", { draft });
+    const data = await invoke<unknown>(
+      "save_build_draft",
+      expected === undefined
+        ? { draft }
+        : { draft, expected: { revision: expected } },
+    );
     if (!isPersistentDraft(data)) {
       return { ok: false, error: createAppError("INVALID_DRAFT_RESPONSE") };
     }

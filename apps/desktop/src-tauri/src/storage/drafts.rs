@@ -78,6 +78,14 @@ impl<'a> DraftService<'a> {
     }
 
     pub(crate) async fn save(&self, input: SaveDraftInput) -> Result<PersistentDraft, AppError> {
+        self.save_checked(input, None).await
+    }
+
+    pub(crate) async fn save_checked(
+        &self,
+        input: SaveDraftInput,
+        expected: Option<Option<Uuid>>,
+    ) -> Result<PersistentDraft, AppError> {
         const OP: &str = "save_build_draft";
         let (scope, draft_revision, mut payload) = validate_save_draft_input(input, OP)?;
 
@@ -137,6 +145,19 @@ impl<'a> DraftService<'a> {
         }
 
         let scope_key = scope.scope_key();
+        {
+            let current: Option<String> =
+                sqlx::query_scalar("SELECT draft_revision FROM build_drafts WHERE scope_key = ?")
+                    .bind(&scope_key)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(|_| AppError::new(ErrorCode::DraftStorageFailed, OP))?;
+            if current != expected.flatten().map(|id| id.to_string())
+                || expected.flatten() == Some(draft_revision)
+            {
+                return Err(AppError::new(ErrorCode::PlanStale, OP));
+            }
+        }
         let profile_id_str = scope.profile_id().map(|id| id.as_hyphenated());
         let profile_rev_str = profile_revision.map(|u| u.hyphenated().to_string());
         let draft_rev_str = draft_revision.hyphenated().to_string();

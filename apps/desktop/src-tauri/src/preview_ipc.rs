@@ -16,6 +16,8 @@ use modhub::jobs::JobManager;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PreviewArgs {
+    #[serde(default)]
+    pins: Option<Vec<crate::preview::PinModeDto>>,
     request: PreviewRequest,
 }
 
@@ -62,6 +64,18 @@ pub(crate) async fn preview_installation<R: Runtime>(
     let providers = catalog.preview_providers();
     let memberships = catalog.preview_memberships();
     let storage = storage.inner().as_ref().ok().cloned();
+    if let Some(pins) = args.pins {
+        return preview
+            .run_workspace(
+                args.request,
+                providers,
+                memberships,
+                storage,
+                jobs.inner(),
+                Some(pins),
+            )
+            .await;
+    }
     preview
         .run_preview(args.request, providers, memberships, storage, jobs.inner())
         .await
@@ -94,4 +108,43 @@ pub(crate) async fn verify_preview_freshness(
     preview
         .verify_freshness(args.request, &memberships, storage)
         .await
+}
+
+#[tauri::command]
+pub(crate) async fn apply_installation(
+    preview: State<'_, PreviewService>,
+    catalog: State<'_, Catalog>,
+    engine: State<'_, InstallEngineState>,
+    request: Request<'_>,
+) -> Result<modhub::install::InstallTransactionView, AppError> {
+    let args: crate::preview::ApplyArgs = parse(request, "apply_installation")?;
+    let engine = engine.inner().as_ref().ok_or_else(|| {
+        AppError::new(
+            crate::error::ErrorCode::StorageUnavailable,
+            "apply_installation",
+        )
+    })?;
+    preview
+        .apply(args, engine, catalog.preview_memberships())
+        .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CancelInstallArgs {
+    plan_id: Uuid,
+    transaction_id: modhub::install::InstallTransactionId,
+}
+
+#[tauri::command]
+pub(crate) async fn cancel_installation(
+    preview: State<'_, PreviewService>,
+    storage: State<'_, StorageState>,
+    request: Request<'_>,
+) -> Result<bool, AppError> {
+    let args: CancelInstallArgs = parse(request, "cancel_installation")?;
+    let store = storage.inner().as_ref().map_err(Clone::clone)?;
+    let record = store.install().get_transaction(args.transaction_id).await?;
+    Ok(record.state.is_cancellable()
+        && preview.cancel_run(args.plan_id, record.profile_id, record.source_revision))
 }

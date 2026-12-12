@@ -800,6 +800,8 @@ impl UpdateService {
             );
 
         let context = InstallPlanContext {
+            pins: BTreeMap::new(),
+            workspace: None,
             memberships,
             extra_metadata: BTreeMap::new(),
             extra_observations: Vec::new(),
@@ -1169,6 +1171,8 @@ impl UpdateService {
             );
 
         let context = InstallPlanContext {
+            pins: BTreeMap::new(),
+            workspace: None,
             memberships,
             extra_metadata: BTreeMap::new(),
             extra_observations: Vec::new(),

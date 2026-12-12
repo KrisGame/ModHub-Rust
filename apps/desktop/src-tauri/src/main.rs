@@ -52,6 +52,8 @@ fn with_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builde
         catalog_ipc::close_project_view,
         catalog_ipc::open_project_link,
         preview_ipc::preview_installation,
+        preview_ipc::apply_installation,
+        preview_ipc::cancel_installation,
         preview_ipc::cancel_installation_preview,
         preview_ipc::verify_preview_freshness,
         drafts_ipc::get_build_draft,
@@ -402,6 +404,7 @@ mod tests {
         let other = window("other");
         let id = uuid::Uuid::new_v4();
 
+        app.manage::<super::InstallEngineState>(None);
         // Unknown field rejected
         let unknown_field = json!({
             "request": {
@@ -470,13 +473,20 @@ mod tests {
         .unwrap_err();
         assert_eq!(err["code"], "INVALID_REQUEST");
 
-        // Non-main window and remote origin denied for all three preview commands
+        let forged =
+            json!({"plan_id":id,"profile_id":id,"url":"https://example.invalid","path":"anything"});
+        for command in ["apply_installation", "cancel_installation"] {
+            assert!(get_ipc_response(&main, request(command, forged.clone())).is_err());
+        }
+        // Installation commands also require the local main window.
         for (command, payload) in [
             (
                 "preview_installation",
                 json!({"request": {"revision": id, "game_version": "1.21.1", "loader": "fabric", "roots": []}}),
             ),
             ("cancel_installation_preview", cancel_ok),
+            ("apply_installation", forged.clone()),
+            ("cancel_installation", forged),
             ("verify_preview_freshness", bad_fresh),
         ] {
             assert!(get_ipc_response(&other, request(command, payload.clone())).is_err());
@@ -585,8 +595,13 @@ mod tests {
         assert_eq!(saved["schema_version"], 1);
         assert_eq!(saved["profile_revision"], created["revision"]);
 
+        for expected in [json!(null), json!(uuid::Uuid::new_v4()), json!(draft_rev)] {
+            let stale = json!({"expected":{"revision":expected},"draft":{"profile_id":profile_id,"draft_revision":draft_rev,"game_version":"1.21.1","loader":"fabric","selections":[]}});
+            assert!(get_ipc_response(&main, request("save_build_draft", stale)).is_err());
+        }
         let loaded = invoke_ok("get_build_draft", json!({ "profile_id": profile_id }));
         assert_eq!(loaded["status"], "loaded");
+        assert_eq!(loaded["draft"]["selections"], saved["selections"]);
         assert_eq!(loaded["recalculation_required"], true);
         assert_eq!(loaded["profile_revision_changed"], false);
 

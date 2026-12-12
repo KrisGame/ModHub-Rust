@@ -1,7 +1,3 @@
-import { useRef, useState } from "react";
-import { getBuildDraft, saveBuildDraft } from "../shared/ipc/drafts";
-import { useTranslate } from "../shared/i18n/LocaleProvider";
-import { Dialog } from "../shared/ui/Spatial";
 import { buildPreviewRequest, type DraftState } from "./draft-preview";
 import type { Profile } from "../shared/ipc/profiles";
 import type { Filters, Card } from "../shared/ipc/catalog";
@@ -49,70 +45,13 @@ export function draftInput(draft: DraftState) {
     loader_version: request.loader_version,
     side: request.side,
     datapack_world: request.datapack_world,
-    selections: request.roots,
+    selections: request.roots.map((root, i) => ({
+      ...root,
+      pin: draft.selections[i]?.pin ?? "none",
+    })),
     policy: request.policy,
-    relationship_choices: request.relationship_choices,
+    relationship_choices: draft.relationshipChoices,
     pins: [],
     removals: request.removals,
   };
-}
-
-export function SaveDraft({ draft }: { draft: DraftState }) {
-  const t = useTranslate();
-  const dialog = useRef<HTMLDialogElement>(null);
-  const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState<{ revision: string; ok: boolean }>();
-  async function save(replace: boolean) {
-    setBusy(true);
-    setResult(undefined);
-    const revision = draft.revision;
-    try {
-      if (!replace) {
-        const previous = await getBuildDraft(draft.profileId);
-        if (
-          !previous.ok ||
-          !["loaded", "not_found"].includes(previous.data.status)
-        ) {
-          setResult({ revision, ok: false });
-          return;
-        }
-        if (previous.data.status === "loaded") {
-          dialog.current?.showModal();
-          return;
-        }
-      }
-      const response = await saveBuildDraft(draftInput(draft));
-      setResult({ revision, ok: response.ok });
-    } finally {
-      setBusy(false);
-    }
-  }
-  return (
-    <>
-      <button
-        disabled={busy || !draft.selections.length || !draft.gameVersion.trim()}
-        onClick={() => void save(false)}
-      >
-        {t("discoverySave")}
-      </button>
-      {result?.revision === draft.revision && (
-        <span role="status">
-          {t(result.ok ? "discoverySaved" : "discoverySaveError")}
-        </span>
-      )}
-      <Dialog ref={dialog} title={t("discoveryReplace")}>
-        <button onClick={() => dialog.current?.close()}>
-          {t("previewCancel")}
-        </button>
-        <button
-          onClick={() => {
-            dialog.current?.close();
-            void save(true);
-          }}
-        >
-          {t("discoverySave")}
-        </button>
-      </Dialog>
-    </>
-  );
 }

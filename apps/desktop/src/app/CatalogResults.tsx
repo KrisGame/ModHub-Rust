@@ -138,7 +138,7 @@ const ProjectResult = memo(function ProjectResult({
         <div role="cell" className="catalog-table-project">
           {icon}
           {trigger}
-          {target?.loader !== "vanilla" && action}
+          {action}
         </div>
         <div role="cell" title={author}>
           {author}
@@ -167,7 +167,7 @@ const ProjectResult = memo(function ProjectResult({
       data-project-key={projectKey(card)}
     >
       {icon}
-      {target?.loader !== "vanilla" && action}
+      {action}
       <div className="catalog-card-content">
         <h2>{trigger}</h2>
         <span className="catalog-card-meta" title={details}>
