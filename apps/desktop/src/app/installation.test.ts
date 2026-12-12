@@ -7,7 +7,9 @@ import { draftInput } from "./CatalogTarget";
 import { applyInstallation } from "../shared/ipc/installation";
 import type { PersistentDraft } from "../shared/ipc/drafts";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
-vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(async () => vi.fn()),
+}));
 const profile = {
   id: "p",
   loader: "vanilla",

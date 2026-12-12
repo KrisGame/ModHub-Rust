@@ -109,19 +109,21 @@ async function request<T>(
   }
 }
 
+export function parseJobList(value: unknown): JobList | undefined {
+  if (
+    !isRecord(value) ||
+    !isNatural(value.sequence) ||
+    !Array.isArray(value.jobs) ||
+    value.jobs.length > 66
+  )
+    return;
+  const jobs = value.jobs.map(parseSnapshot);
+  if (jobs.every((job) => job !== undefined))
+    return { sequence: value.sequence, jobs };
+}
+
 export function listJobs(): Promise<IpcResult<JobList>> {
-  return request("list_jobs", (value) => {
-    if (
-      !isRecord(value) ||
-      !isNatural(value.sequence) ||
-      !Array.isArray(value.jobs) ||
-      value.jobs.length > 66
-    )
-      return;
-    const jobs = value.jobs.map(parseSnapshot);
-    if (jobs.every((job) => job !== undefined))
-      return { sequence: value.sequence, jobs };
-  });
+  return request("list_jobs", parseJobList);
 }
 
 export function getJob(jobId: JobId): Promise<IpcResult<JobSnapshot>> {

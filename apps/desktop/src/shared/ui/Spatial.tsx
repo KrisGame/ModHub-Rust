@@ -7,6 +7,7 @@ const icons = {
   overview: "M3 3h7v7H3zm11 0h7v7h-7zM3 14h7v7H3zm11 0h7v7h-7z",
   catalog: "M4 5h16M4 12h16M4 19h16m-12-14v14",
   profiles: "M3 7h7l2 2h9v10H3zM5 7V4h12v5",
+  downloads: "M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5",
   settings: "M4 6h16M4 12h16M4 18h16M8 3v6m8 0v6m-5 0v6",
   about: "M12 11v6m0-10v.1M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0Z",
   search: "M20 20l-4.1-4.1M18 11a7 7 0 1 1-14 0 7 7 0 0 1 14 0Z",

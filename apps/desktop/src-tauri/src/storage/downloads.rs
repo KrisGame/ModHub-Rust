@@ -4,8 +4,8 @@
 
 use modhub::{
     downloads::{
-        DownloadId, DownloadKind, DownloadPool, DownloadSource, DownloadState, FailureReason,
-        IntegrityLevel, ValidatedDownloadRequest,
+        DownloadAction, DownloadId, DownloadKind, DownloadPool, DownloadSource, DownloadState,
+        FailureReason, IntegrityLevel, ValidatedDownloadRequest,
     },
     error::{AppError, ErrorCode},
     jobs::JobId,
@@ -235,17 +235,6 @@ const SELECT_BY_ID: &str = "\
     created_at, updated_at, completed_at \
     FROM downloads WHERE id = ?";
 
-const SELECT_ALL: &str = "\
-    SELECT id, parent_job_id, kind, source, pool, priority, dedup_key, \
-    source_project_id, source_version_id, source_file_id, target_url, filename, \
-    state, bytes_downloaded, expected_size, total_bytes, \
-    expected_sha256, expected_sha1, expected_sha512, \
-    actual_sha256, actual_sha1, actual_sha512, integrity_level, \
-    etag, last_modified, supports_range, part_rel_path, artifact_sha256, \
-    retry_count, next_retry_at, error_code, error_message_key, error_retryable, failure_reason, \
-    created_at, updated_at, completed_at \
-    FROM downloads ORDER BY created_at ASC, id ASC";
-
 #[allow(dead_code)]
 const SELECT_ACTIVE_BY_DEDUP: &str = "\
     SELECT id, parent_job_id, kind, source, pool, priority, dedup_key, \
@@ -324,10 +313,25 @@ impl DownloadStore {
     }
 
     pub(crate) async fn list_all(&self) -> Result<Vec<DownloadRecord>, AppError> {
-        let rows: Vec<DownloadRow> = sqlx::query_as(SELECT_ALL)
-            .fetch_all(&self.pool)
-            .await
-            .map_err(|_| AppError::new(ErrorCode::DownloadStorageFailed, "download_list"))?;
+        let rows: Vec<DownloadRow> =
+            sqlx::query_as("SELECT * FROM downloads ORDER BY created_at ASC, id ASC")
+                .fetch_all(&self.pool)
+                .await
+                .map_err(|_| AppError::new(ErrorCode::DownloadStorageFailed, "download_list"))?;
+        rows.into_iter().map(TryInto::try_into).collect()
+    }
+
+    pub(crate) async fn list_activity(&self) -> Result<Vec<DownloadRecord>, AppError> {
+        let rows: Vec<DownloadRow> = sqlx::query_as(
+            "SELECT * FROM downloads WHERE state NOT IN ('completed', 'cancelled', 'failed')
+             OR id IN (
+                SELECT id FROM downloads WHERE state IN ('completed', 'cancelled', 'failed')
+                ORDER BY updated_at DESC, id DESC LIMIT 64
+             ) ORDER BY created_at ASC, id ASC",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|_| AppError::new(ErrorCode::DownloadStorageFailed, "download_list"))?;
         rows.into_iter().map(TryInto::try_into).collect()
     }
 
@@ -793,7 +797,11 @@ impl DownloadStore {
         self.get(id).await
     }
 
-    pub(crate) async fn retry_terminal(&self, id: DownloadId) -> Result<DownloadRecord, AppError> {
+    pub(crate) async fn retry_terminal(
+        &self,
+        id: DownloadId,
+        max_queue_items: usize,
+    ) -> Result<DownloadRecord, AppError> {
         let mut tx = self
             .pool
             .begin_with("BEGIN IMMEDIATE")
@@ -806,11 +814,29 @@ impl DownloadStore {
             .map_err(|_| AppError::new(ErrorCode::DownloadStorageFailed, "download_retry"))?
             .ok_or_else(|| AppError::new(ErrorCode::DownloadNotFound, "download_retry"))?;
         let current = DownloadState::parse_db(&row.state)?;
-        if !matches!(current, DownloadState::Failed | DownloadState::Cancelled) {
+        if !current
+            .available_actions(row.error_retryable != 0)
+            .contains(&DownloadAction::Retry)
+            || sqlx::query_as::<_, DownloadRow>(SELECT_ACTIVE_BY_DEDUP)
+                .bind(&row.dedup_key)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(|_| AppError::new(ErrorCode::DownloadStorageFailed, "download_retry"))?
+                .is_some()
+        {
             return Err(AppError::new(
                 ErrorCode::DownloadInvalidState,
                 "download_retry",
             ));
+        }
+        let active_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM downloads WHERE state NOT IN ('completed', 'cancelled', 'failed')",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|_| AppError::new(ErrorCode::DownloadStorageFailed, "download_retry"))?;
+        if active_count >= max_queue_items as i64 {
+            return Err(AppError::new(ErrorCode::DownloadCapacity, "download_retry"));
         }
         sqlx::query(
             "UPDATE downloads SET
@@ -1086,12 +1112,17 @@ impl DownloadStore {
     }
 
     pub(crate) async fn set_cache_pin(&self, sha256: &str, delta: i64) -> Result<(), AppError> {
-        sqlx::query("UPDATE artifact_cache SET pin_count = MAX(0, pin_count + ?) WHERE sha256 = ?")
-            .bind(delta)
-            .bind(sha256)
-            .execute(&self.pool)
-            .await
-            .map_err(|_| AppError::new(ErrorCode::DownloadStorageFailed, "cache_pin"))?;
+        let updated = sqlx::query(
+            "UPDATE artifact_cache SET pin_count = MAX(0, pin_count + ?) WHERE sha256 = ?",
+        )
+        .bind(delta)
+        .bind(sha256)
+        .execute(&self.pool)
+        .await
+        .map_err(|_| AppError::new(ErrorCode::DownloadStorageFailed, "cache_pin"))?;
+        if delta > 0 && updated.rows_affected() != 1 {
+            return Err(AppError::new(ErrorCode::DownloadNotFound, "cache_pin"));
+        }
         Ok(())
     }
 

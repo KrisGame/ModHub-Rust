@@ -247,7 +247,7 @@ export function toProfileCardRecoveryState(
 }
 
 export function toGlobalActivityRecoveryItems(
-  snapshot: RecoveryActivitySnapshot,
+  snapshot: Pick<RecoveryActivitySnapshot, "profiles">,
 ): GlobalActivityRecoveryItem[] {
   return snapshot.profiles.map((view) => {
     const indeterminate =

@@ -637,14 +637,19 @@ fn pause_resume_with_valid_range_and_cancel_cleanup_work() {
         let req_cancel = modrinth_request(
             server2.url("/cancelme.jar"),
             "cancelme.jar",
-            Some(100),
+            None,
             hashes_for(b"retry-body"),
         );
-        let out2 = dm.enqueue(req_cancel).await.unwrap();
+        let out2 = dm.enqueue_pinned(req_cancel).await.unwrap();
         c_sent_rx.recv_timeout(Duration::from_secs(3)).unwrap();
-        let cancelled = dm.cancel(out2.item.id).await.unwrap();
+        dm.control_from_activity(out2.item.id, DownloadAction::Cancel)
+            .await
+            .unwrap();
         let _ = c_rel_tx.send(());
-        assert_eq!(cancelled.state, DownloadState::Cancelled);
+        assert_eq!(
+            dm.get(out2.item.id).await.unwrap().state,
+            DownloadState::Cancelled
+        );
         assert!(
             storage
                 .paths()
@@ -652,12 +657,56 @@ fn pause_resume_with_valid_range_and_cancel_cleanup_work() {
                 .unwrap()
                 .is_none()
         );
-        let (retried, retry_waiter) = dm.retry(out2.item.id).await.unwrap();
-        assert_eq!(retried.state, DownloadState::Queued);
-        let _ = dm
-            .wait_for_download(out2.item.id, retry_waiter)
+        assert!(
+            dm.control_from_activity(out2.item.id, DownloadAction::Retry)
+                .await
+                .is_err()
+        );
+        let waiter = out2.waiter_id.unwrap();
+        assert_eq!(
+            dm.wait_for_download(out2.item.id, waiter)
+                .await
+                .unwrap()
+                .state,
+            DownloadState::Cancelled
+        );
+        for _ in 0..100 {
+            if !dm
+                .0
+                .runtime
+                .lock()
+                .unwrap()
+                .items
+                .contains_key(&out2.item.id)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        dm.control_from_activity(out2.item.id, DownloadAction::Retry)
             .await
             .unwrap();
+        for _ in 0..100 {
+            if dm.get(out2.item.id).await.unwrap().state.is_terminal() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let retried = dm.get(out2.item.id).await.unwrap();
+        assert_eq!(retried.state, DownloadState::Completed);
+        let sha256 = retried.artifact_sha256.unwrap();
+        let store = storage.downloads();
+        assert!(store.set_cache_pin(&"0".repeat(64), 1).await.is_err());
+        store.set_cache_pin(&sha256, 1).await.unwrap();
+        dm.cancel_pinned_waiter_and_unpin(out2.item.id, waiter)
+            .await;
+        let cache = store
+            .find_cache_candidate(Some(&sha256), None, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(cache.pin_count, 1);
+        store.set_cache_pin(&sha256, -1).await.unwrap();
 
         dm.begin_shutdown();
         jobs.shutdown().await;
@@ -1441,7 +1490,7 @@ fn path_traversal_junction_protection_and_resource_limits() {
 }
 
 #[test]
-fn q3_regressions_corrupted_full_part_and_paused_dedup_resume() {
+fn q3_regressions_corrupted_full_part_and_paused_dedup_explicit_resume() {
     let payload = b"Q3_REGRESSION_VALID_ARTIFACT".to_vec();
     let hashes = hashes_for(&payload);
     let (sent_tx, sent_rx) = std::sync::mpsc::channel();
@@ -1502,7 +1551,7 @@ fn q3_regressions_corrupted_full_part_and_paused_dedup_resume() {
         let completed = dm.get(dl_id).await.unwrap();
         assert_eq!(completed.state, DownloadState::Completed);
 
-        // 2. Enqueueing duplicate while existing is Paused resumes it cleanly (no hang)
+        // 2. A new consumer respects the pause and resumes with the same artifact.
         let payload2 = b"Q3_PAUSED_DEDUP_SECOND_FILE!".to_vec();
         let hashes2 = hashes_for(&payload2);
         let server2 = TestHttpServer::start(vec![
@@ -1534,14 +1583,33 @@ fn q3_regressions_corrupted_full_part_and_paused_dedup_resume() {
         let out1 = dm.enqueue(req_p.clone()).await.unwrap();
         sent_rx.recv_timeout(Duration::from_secs(3)).unwrap();
         tokio::time::sleep(Duration::from_millis(30)).await;
-        let paused = dm.pause(out1.item.id).await.unwrap();
+        dm.control_from_activity(out1.item.id, DownloadAction::Pause)
+            .await
+            .unwrap();
         let _ = rel_tx.send(());
-        assert_eq!(paused.state, DownloadState::Paused);
+        assert_eq!(
+            dm.get(out1.item.id).await.unwrap().state,
+            DownloadState::Paused
+        );
 
-        // Deduplicated enqueue resumes the paused item and waits cleanly to completion
         let out2 = dm.enqueue(req_p).await.unwrap();
         assert!(out2.deduplicated);
         assert_eq!(out2.item.id, out1.item.id);
+        assert_eq!(out2.item.state, DownloadState::Paused);
+        assert!(
+            !out2
+                .item
+                .available_actions
+                .contains(&DownloadAction::Cancel)
+        );
+        assert!(
+            dm.control_from_activity(out2.item.id, DownloadAction::Cancel)
+                .await
+                .is_err()
+        );
+        dm.control_from_activity(out2.item.id, DownloadAction::Resume)
+            .await
+            .unwrap();
         let done2 = dm
             .wait_for_download(out2.item.id, out2.waiter_id.unwrap())
             .await

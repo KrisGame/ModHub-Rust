@@ -140,11 +140,16 @@ struct CancelInstallArgs {
 pub(crate) async fn cancel_installation(
     preview: State<'_, PreviewService>,
     storage: State<'_, StorageState>,
+    engine: State<'_, InstallEngineState>,
     request: Request<'_>,
 ) -> Result<bool, AppError> {
     let args: CancelInstallArgs = parse(request, "cancel_installation")?;
     let store = storage.inner().as_ref().map_err(Clone::clone)?;
     let record = store.install().get_transaction(args.transaction_id).await?;
     Ok(record.state.is_cancellable()
-        && preview.cancel_run(args.plan_id, record.profile_id, record.source_revision))
+        && preview.matches_run(args.plan_id, record.profile_id, record.source_revision)
+        && engine
+            .inner()
+            .as_ref()
+            .is_some_and(|engine| engine.cancel_transaction(args.transaction_id)))
 }

@@ -24,7 +24,7 @@ pub(super) struct Prepared {
 #[derive(Default)]
 pub(super) struct Execution {
     pending: Option<Prepared>,
-    running: Option<(Uuid, Uuid, Uuid, CancellationToken)>,
+    running: Option<(Uuid, Uuid, Uuid)>,
 }
 
 impl Execution {
@@ -47,7 +47,6 @@ impl Execution {
         &mut self,
         args: ApplyArgs,
         memberships: Vec<Membership>,
-        cancel: CancellationToken,
     ) -> Result<ExecuteInstallRequest, AppError> {
         let stale = || AppError::new(ErrorCode::PlanStale, OP);
         let expected = parse_freshness_snapshot(args.expected, OP)?;
@@ -67,12 +66,7 @@ impl Execution {
         }
         let mut request = self.pending.take().ok_or_else(stale)?.request;
         request.context.memberships = memberships;
-        self.running = Some((
-            args.plan_id,
-            args.profile_id,
-            expected.profile_revision,
-            cancel,
-        ));
+        self.running = Some((args.plan_id, args.profile_id, expected.profile_revision));
         Ok(request)
     }
 }
@@ -85,26 +79,14 @@ impl PreviewService {
         memberships: Vec<Membership>,
     ) -> Result<InstallTransactionView, AppError> {
         let token = self.closed.child_token();
-        let request = self
-            .execution
-            .lock()
-            .unwrap()
-            .take(args, memberships, token.clone())?;
+        let request = self.execution.lock().unwrap().take(args, memberships)?;
         let result = engine.execute_plan(request, token).await;
         self.execution.lock().unwrap().running = None;
         result
     }
-    pub(crate) fn cancel_run(&self, id: Uuid, profile: ProfileId, revision: Uuid) -> bool {
+    pub(crate) fn matches_run(&self, id: Uuid, profile: ProfileId, revision: Uuid) -> bool {
         let state = self.execution.lock().unwrap();
-        if let Some((current, p, r, cancel)) = &state.running
-            && *current == id
-            && *p == profile.as_uuid()
-            && *r == revision
-        {
-            cancel.cancel();
-            return true;
-        }
-        false
+        state.running == Some((id, profile.as_uuid(), revision))
     }
 }
 

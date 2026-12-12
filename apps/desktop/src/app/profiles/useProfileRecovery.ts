@@ -1,4 +1,4 @@
-import { listen } from "@tauri-apps/api/event";
+import { listenActivityEvent } from "../../shared/ipc/activity-events";
 import { useEffect, useRef, useState } from "react";
 import { isRecord } from "../../shared/ipc/app-error";
 import {
@@ -19,9 +19,9 @@ export function useProfileRecovery(refresh: () => void) {
   useEffect(() => {
     let closed = false;
     let timer: number | undefined;
-    const subscription = listen<unknown>(
+    const subscription = listenActivityEvent(
       RECOVERY_CHANGED_EVENT,
-      ({ payload }) => {
+      (payload) => {
         if (
           closed ||
           !isRecord(payload) ||

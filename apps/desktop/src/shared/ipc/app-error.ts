@@ -175,6 +175,13 @@ export function createAppError(
   };
 }
 
+export function appErrorFromCode(code: unknown): AppError {
+  if (typeof code === "string" && Object.hasOwn(errorDetails, code)) {
+    return createAppError(code as keyof typeof errorDetails);
+  }
+  return createAppError("JOB_FAILED");
+}
+
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }

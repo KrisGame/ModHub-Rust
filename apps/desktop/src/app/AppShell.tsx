@@ -6,7 +6,14 @@ import type { Theme } from "../shared/ipc/settings";
 
 import { useTranslate } from "../shared/i18n/LocaleProvider";
 
-const pages = ["overview", "catalog", "profiles", "settings", "about"] as const;
+const pages = [
+  "overview",
+  "catalog",
+  "profiles",
+  "downloads",
+  "settings",
+  "about",
+] as const;
 
 type Page = (typeof pages)[number];
 
@@ -136,7 +143,7 @@ export function AppShell({
         )}
       </main>
       {activity != null && (
-        <aside className="shell-activity ui-glass" aria-label={t("activity")}>
+        <aside className="shell-activity" aria-label={t("activity")}>
           {activity}
         </aside>
       )}

@@ -16,11 +16,12 @@ use std::{
 
 use modhub::{
     downloads::{
-        DownloadChangedEvent, DownloadFailureView, DownloadId, DownloadItemView, DownloadPool,
-        DownloadProgress, DownloadQueueSnapshot, DownloadQueueSummary, DownloadRequest,
-        DownloadSource, DownloadState, ExpectedHashes, FailureReason, IntegrityLevel,
-        PartialCheckOutcome, RetryPolicy, UrlPolicy, WaiterId, is_public_ip, is_strong_etag,
-        sanitize_last_modified, validate_download_request, validate_partial_response,
+        DownloadAction, DownloadChangedEvent, DownloadFailureView, DownloadId, DownloadItemView,
+        DownloadPool, DownloadProgress, DownloadQueueSnapshot, DownloadQueueSummary,
+        DownloadRequest, DownloadSource, DownloadState, ExpectedHashes, FailureReason,
+        IntegrityLevel, PartialCheckOutcome, RetryPolicy, UrlPolicy, WaiterId, is_public_ip,
+        is_strong_etag, sanitize_last_modified, validate_download_request,
+        validate_partial_response,
     },
     error::{AppError, ErrorCode},
     jobs::{JobContext, JobId, JobManager, JobOutcome, JobProgress, Percent},
@@ -120,6 +121,7 @@ struct Inner {
     events: tokio::sync::broadcast::Sender<DownloadChangedEvent>,
     sequence: AtomicU64,
     runtime: Mutex<RuntimeState>,
+    queue_control: tokio::sync::Mutex<()>,
     cache_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
@@ -128,9 +130,49 @@ struct RuntimeState {
     runner_active: bool,
     runner_job_id: Option<JobId>,
     items: HashMap<DownloadId, ItemControl>,
-    waiters: HashMap<DownloadId, HashMap<WaiterId, watch::Sender<WaiterSignal>>>,
+    waiters: HashMap<DownloadId, HashMap<WaiterId, DownloadWaiter>>,
     pinned_waiters: HashMap<DownloadId, HashSet<WaiterId>>,
+    committed_pins: HashMap<DownloadId, HashSet<WaiterId>>,
     pin_pending_commit: HashSet<DownloadId>,
+}
+
+struct DownloadWaiter {
+    signal: watch::Sender<WaiterSignal>,
+    requires_pin: bool,
+}
+
+impl RuntimeState {
+    fn take_waiter(&mut self, id: DownloadId, waiter: WaiterId) -> Option<DownloadWaiter> {
+        let waiters = self.waiters.get_mut(&id)?;
+        let removed = waiters.remove(&waiter);
+        if waiters.is_empty() {
+            self.waiters.remove(&id);
+        }
+        removed
+    }
+
+    fn take_pending_pin(&mut self, id: DownloadId, waiter: WaiterId) -> bool {
+        Self::take_pin(&mut self.pinned_waiters, id, waiter)
+    }
+
+    fn take_committed_pin(&mut self, id: DownloadId, waiter: WaiterId) -> bool {
+        Self::take_pin(&mut self.committed_pins, id, waiter)
+    }
+
+    fn take_pin(
+        pins: &mut HashMap<DownloadId, HashSet<WaiterId>>,
+        id: DownloadId,
+        waiter: WaiterId,
+    ) -> bool {
+        let Some(owners) = pins.get_mut(&id) else {
+            return false;
+        };
+        let removed = owners.remove(&waiter);
+        if owners.is_empty() {
+            pins.remove(&id);
+        }
+        removed
+    }
 }
 
 #[allow(dead_code)]
@@ -144,6 +186,8 @@ enum WaiterSignal {
 struct ItemControl {
     pause: CancellationToken,
     cancel: CancellationToken,
+    pause_closed: bool,
+    cancel_closed: bool,
     speed_bps: Option<u64>,
     last_speed_at: Instant,
     bytes_since_speed: u64,
@@ -157,6 +201,8 @@ impl ItemControl {
         Self {
             pause: CancellationToken::new(),
             cancel: CancellationToken::new(),
+            pause_closed: false,
+            cancel_closed: false,
             speed_bps: None,
             last_speed_at: Instant::now(),
             bytes_since_speed: 0,
@@ -257,6 +303,7 @@ impl DownloadManager {
             events,
             sequence: AtomicU64::new(0),
             runtime: Mutex::new(RuntimeState::default()),
+            queue_control: tokio::sync::Mutex::new(()),
             cache_locks: Mutex::new(HashMap::new()),
         })))
     }
@@ -394,36 +441,24 @@ impl DownloadManager {
             return Err(AppError::new(ErrorCode::JobUnavailable, "enqueue_download"));
         }
         let validated = validate_download_request(request, &self.0.config.url_policy)?;
+        let _control = self.0.queue_control.lock().await;
         let store = self.0.storage.downloads();
 
         // Check active queue deduplication first.
-        if let Some(mut existing) = store.find_active_by_dedup_key(&validated.dedup_key).await? {
-            if existing.state == DownloadState::Paused {
-                existing = store
-                    .transition_state(existing.id, DownloadState::Queued)
-                    .await?;
-                let waiter_id = self.register_waiter_with_pin(existing.id, pin_on_complete);
-                if let Err(err) = self.ensure_runner_started() {
-                    self.remove_waiter(existing.id, waiter_id);
-                    let _ = store
-                        .transition_state(existing.id, DownloadState::Paused)
-                        .await;
-                    return Err(err);
-                }
-                if pin_on_complete
-                    && let Some(outcome) = self
-                        .reconcile_late_pin_after_register(&store, existing.id, waiter_id)
-                        .await?
-                {
-                    return Ok(outcome);
-                }
-                let item = self.emit_change(&existing, true).await;
-                return Ok(EnqueueOutcome {
-                    item,
-                    waiter_id: Some(waiter_id),
-                    deduplicated: true,
-                    cache_hit: false,
-                });
+        if let Some(existing) = store.find_active_by_dedup_key(&validated.dedup_key).await? {
+            if self
+                .0
+                .runtime
+                .lock()
+                .unwrap()
+                .items
+                .get(&existing.id)
+                .is_some_and(|control| control.cancel.is_cancelled())
+            {
+                return Err(AppError::new(
+                    ErrorCode::DownloadInvalidState,
+                    "enqueue_download",
+                ));
             }
             let waiter_id = self.register_waiter_with_pin(existing.id, pin_on_complete);
             if pin_on_complete
@@ -433,7 +468,7 @@ impl DownloadManager {
             {
                 return Ok(outcome);
             }
-            let item = self.build_view(&existing);
+            let item = self.emit_change(&existing, true).await;
             return Ok(EnqueueOutcome {
                 item,
                 waiter_id: Some(waiter_id),
@@ -523,26 +558,25 @@ impl DownloadManager {
         {
             tokio::task::yield_now().await;
         }
-        let still_unapplied = {
-            let mut runtime = self.0.runtime.lock().unwrap();
-            let mut had = false;
-            if let Some(pinned) = runtime.pinned_waiters.get_mut(&id) {
-                had = pinned.remove(&waiter_id);
-                if pinned.is_empty() {
-                    runtime.pinned_waiters.remove(&id);
-                }
-            }
-            if had && let Some(map) = runtime.waiters.get_mut(&id) {
-                map.remove(&waiter_id);
-                if map.is_empty() {
-                    runtime.waiters.remove(&id);
-                }
-            }
-            had
-        };
-        if still_unapplied && let Some(ref sha256) = latest.artifact_sha256 {
+        let still_unapplied = self
+            .0
+            .runtime
+            .lock()
+            .unwrap()
+            .take_pending_pin(id, waiter_id);
+        if still_unapplied {
+            let sha256 = latest
+                .artifact_sha256
+                .as_deref()
+                .ok_or_else(|| AppError::new(ErrorCode::DownloadStorageFailed, "pin_download"))?;
             let _lock = self.acquire_cache_lock(sha256).await;
-            store.set_cache_pin(sha256, 1).await?;
+            if let Err(error) = store.set_cache_pin(sha256, 1).await {
+                self.remove_waiter(id, waiter_id);
+                return Err(error);
+            }
+            self.remove_waiter(id, waiter_id);
+        } else {
+            self.consume_waiter(id, waiter_id, true)?;
         }
         let item = self.build_view(&latest);
         Ok(Some(EnqueueOutcome {
@@ -561,63 +595,66 @@ impl DownloadManager {
         id: DownloadId,
         waiter_id: WaiterId,
     ) -> Result<DownloadItemView, AppError> {
-        let mut rx = {
+        let rx = {
             let runtime = self.0.runtime.lock().unwrap();
             runtime
                 .waiters
                 .get(&id)
                 .and_then(|map| map.get(&waiter_id))
-                .map(|tx| tx.subscribe())
+                .map(|waiter| waiter.signal.subscribe())
         };
-
-        let store = self.0.storage.downloads();
-        let current = store.get(id).await?;
-        if current.state.is_terminal() {
-            self.remove_waiter(id, waiter_id);
-            return Ok(self.build_view(&current));
-        }
-
-        let Some(ref mut receiver) = rx else {
+        let Some(mut receiver) = rx else {
             return Err(AppError::new(ErrorCode::ProviderCancelled, "wait_download"));
         };
 
+        let store = self.0.storage.downloads();
         loop {
-            let signal = *receiver.borrow();
-            match signal {
-                WaiterSignal::Finished => {
-                    self.remove_waiter(id, waiter_id);
-                    let record = store.get(id).await?;
-                    return Ok(self.build_view(&record));
+            let signal = *receiver.borrow_and_update();
+            if signal == WaiterSignal::WaiterCancelled {
+                return Err(AppError::new(ErrorCode::ProviderCancelled, "wait_download"));
+            }
+            let current = match store.get(id).await {
+                Ok(record) => record,
+                Err(error) => {
+                    self.cancel_pinned_waiter_and_unpin(id, waiter_id).await;
+                    return Err(error);
                 }
-                WaiterSignal::WaiterCancelled => {
-                    self.remove_waiter(id, waiter_id);
-                    return Err(AppError::new(ErrorCode::ProviderCancelled, "wait_download"));
-                }
-                WaiterSignal::Pending => {}
+            };
+            let commit_pending = self
+                .0
+                .runtime
+                .lock()
+                .unwrap()
+                .pin_pending_commit
+                .contains(&id);
+            if !commit_pending
+                && (current.state.is_terminal() || current.state == DownloadState::WaitingForUser)
+            {
+                let view = self.build_view(&current);
+                self.consume_waiter(id, waiter_id, current.state == DownloadState::Completed)?;
+                return Ok(view);
+            }
+            if signal == WaiterSignal::Finished {
+                self.remove_waiter(id, waiter_id);
+                return Err(AppError::new(
+                    ErrorCode::DownloadStorageFailed,
+                    "wait_download",
+                ));
             }
             if receiver.changed().await.is_err() {
-                self.remove_waiter(id, waiter_id);
-                let record = store.get(id).await?;
-                if record.state.is_terminal() {
-                    return Ok(self.build_view(&record));
-                }
                 return Err(AppError::new(ErrorCode::ProviderCancelled, "wait_download"));
             }
         }
     }
 
     pub(crate) fn cancel_waiter(&self, id: DownloadId, waiter_id: WaiterId) -> bool {
-        let (cancelled, _) = self.cancel_waiter_inner(id, waiter_id);
-        cancelled
+        self.cancel_waiter_inner(id, waiter_id)
     }
 
     /// Cancels a waiter registered via `enqueue_pinned` and safely removes any
     /// pin that raced with completion so no `pin_count` leak occurs.
     pub(crate) async fn cancel_pinned_waiter_and_unpin(&self, id: DownloadId, waiter_id: WaiterId) {
-        let (_, had_unapplied_pin) = self.cancel_waiter_inner(id, waiter_id);
-        if had_unapplied_pin {
-            return;
-        }
+        self.cancel_waiter_inner(id, waiter_id);
         while self
             .0
             .runtime
@@ -628,7 +665,14 @@ impl DownloadManager {
         {
             tokio::task::yield_now().await;
         }
-        if let Ok(latest) = self.0.storage.downloads().get(id).await
+        let owned = self
+            .0
+            .runtime
+            .lock()
+            .unwrap()
+            .take_committed_pin(id, waiter_id);
+        if owned
+            && let Ok(latest) = self.0.storage.downloads().get(id).await
             && latest.state == DownloadState::Completed
             && let Some(ref sha256) = latest.artifact_sha256
         {
@@ -636,25 +680,14 @@ impl DownloadManager {
         }
     }
 
-    fn cancel_waiter_inner(&self, id: DownloadId, waiter_id: WaiterId) -> (bool, bool) {
+    fn cancel_waiter_inner(&self, id: DownloadId, waiter_id: WaiterId) -> bool {
         let mut runtime = self.0.runtime.lock().unwrap();
-        let mut had_unapplied_pin = false;
-        if let Some(pinned) = runtime.pinned_waiters.get_mut(&id) {
-            had_unapplied_pin = pinned.remove(&waiter_id);
-            if pinned.is_empty() {
-                runtime.pinned_waiters.remove(&id);
-            }
+        runtime.take_pending_pin(id, waiter_id);
+        if let Some(waiter) = runtime.take_waiter(id, waiter_id) {
+            waiter.signal.send_replace(WaiterSignal::WaiterCancelled);
+            return true;
         }
-        if let Some(map) = runtime.waiters.get_mut(&id)
-            && let Some(tx) = map.remove(&waiter_id)
-        {
-            let _ = tx.send(WaiterSignal::WaiterCancelled);
-            if map.is_empty() {
-                runtime.waiters.remove(&id);
-            }
-            return (true, had_unapplied_pin);
-        }
-        (false, had_unapplied_pin)
+        false
     }
 
     pub(crate) async fn get(&self, id: DownloadId) -> Result<DownloadItemView, AppError> {
@@ -663,7 +696,7 @@ impl DownloadManager {
     }
 
     pub(crate) async fn snapshot(&self) -> Result<DownloadQueueSnapshot, AppError> {
-        let records = self.0.storage.downloads().list_all().await?;
+        let records = self.0.storage.downloads().list_activity().await?;
         let items: Vec<DownloadItemView> = records.iter().map(|r| self.build_view(r)).collect();
         let summary = summarize_views(&items);
         let sequence = self.0.sequence.load(Ordering::Acquire);
@@ -672,6 +705,53 @@ impl DownloadManager {
             summary,
             items,
         })
+    }
+
+    pub(crate) async fn control_from_activity(
+        &self,
+        id: DownloadId,
+        action: DownloadAction,
+    ) -> Result<(), AppError> {
+        let _control = self.0.queue_control.lock().await;
+        let view = self.get(id).await?;
+        let invalid = || AppError::new(ErrorCode::DownloadInvalidState, "control_download");
+        if !view.available_actions.contains(&action) {
+            return Err(invalid());
+        }
+        match action {
+            DownloadAction::Pause => {
+                let item = self.pause(id).await?;
+                if item.state != DownloadState::Paused {
+                    return Err(invalid());
+                }
+                Ok(())
+            }
+            DownloadAction::Resume => self.resume(id).await.map(drop),
+            DownloadAction::Cancel => {
+                let item = self.cancel(id).await?;
+                if item.state != DownloadState::Cancelled {
+                    return Err(invalid());
+                }
+                Ok(())
+            }
+            DownloadAction::Retry => {
+                let busy = {
+                    let runtime = self.0.runtime.lock().unwrap();
+                    runtime.items.contains_key(&id) || runtime.waiters.contains_key(&id)
+                };
+                if busy {
+                    return Err(invalid());
+                }
+                let (_, waiter) = self.retry(id).await?;
+                self.remove_waiter(id, waiter);
+                Ok(())
+            }
+            DownloadAction::RemoveFromHistory | DownloadAction::OpenOfficialPage => Err(invalid()),
+        }
+    }
+
+    pub(crate) fn active_runner_id(&self) -> Option<JobId> {
+        self.0.runtime.lock().unwrap().runner_job_id
     }
 
     pub(crate) async fn pause(&self, id: DownloadId) -> Result<DownloadItemView, AppError> {
@@ -684,8 +764,25 @@ impl DownloadManager {
                 Ok(self.emit_change(&updated, true).await)
             }
             DownloadState::Preparing | DownloadState::Downloading | DownloadState::RetryWait => {
-                if let Some(ctrl) = self.0.runtime.lock().unwrap().items.get(&id) {
-                    ctrl.pause.cancel();
+                let accepted = self
+                    .0
+                    .runtime
+                    .lock()
+                    .unwrap()
+                    .items
+                    .get(&id)
+                    .is_some_and(|ctrl| {
+                        if ctrl.pause_closed {
+                            return false;
+                        }
+                        ctrl.pause.cancel();
+                        true
+                    });
+                if !accepted {
+                    return Err(AppError::new(
+                        ErrorCode::DownloadInvalidState,
+                        "pause_download",
+                    ));
                 }
                 // Wait briefly for in-flight task to flush and persist Paused state.
                 for _ in 0..40 {
@@ -709,6 +806,20 @@ impl DownloadManager {
         let store = self.0.storage.downloads();
         let current = store.get(id).await?;
         if current.state != DownloadState::Paused {
+            return Err(AppError::new(
+                ErrorCode::DownloadInvalidState,
+                "resume_download",
+            ));
+        }
+        // Paused is persisted before the worker releases its runtime control.
+        // Wait for that worker before another claim can reuse this ID.
+        let stopped = tokio::time::timeout(Duration::from_secs(2), async {
+            while self.0.runtime.lock().unwrap().items.contains_key(&id) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        if stopped.is_err() {
             return Err(AppError::new(
                 ErrorCode::DownloadInvalidState,
                 "resume_download",
@@ -744,8 +855,25 @@ impl DownloadManager {
             | DownloadState::Staged
             | DownloadState::RetryWait
             | DownloadState::Recovering => {
-                if let Some(ctrl) = self.0.runtime.lock().unwrap().items.get(&id) {
-                    ctrl.cancel.cancel();
+                let accepted = self
+                    .0
+                    .runtime
+                    .lock()
+                    .unwrap()
+                    .items
+                    .get(&id)
+                    .is_some_and(|ctrl| {
+                        if ctrl.cancel_closed {
+                            return false;
+                        }
+                        ctrl.cancel.cancel();
+                        true
+                    });
+                if !accepted {
+                    return Err(AppError::new(
+                        ErrorCode::DownloadInvalidState,
+                        "cancel_download",
+                    ));
                 }
                 for _ in 0..80 {
                     let latest = store.get(id).await?;
@@ -766,7 +894,9 @@ impl DownloadManager {
     ) -> Result<(DownloadItemView, WaiterId), AppError> {
         let store = self.0.storage.downloads();
         let previous = store.get(id).await?;
-        let updated = store.retry_terminal(id).await?;
+        let updated = store
+            .retry_terminal(id, self.0.config.max_queue_items)
+            .await?;
         let waiter_id = self.register_waiter_with_pin(id, false);
         if let Err(err) = self.ensure_runner_started() {
             self.remove_waiter(id, waiter_id);
@@ -920,6 +1050,7 @@ impl DownloadManager {
 
             // Claim artifact pool first (higher priority than icons).
             while let Ok(permit) = Arc::clone(&self.0.artifact_permits).try_acquire_owned() {
+                let _control = self.0.queue_control.lock().await;
                 match store.claim_next_queued(DownloadPool::Artifact).await {
                     Ok(Some(record)) => {
                         spawned_any = true;
@@ -938,6 +1069,7 @@ impl DownloadManager {
 
             // Claim icon pool separately (never blocks artifact slots).
             while let Ok(permit) = Arc::clone(&self.0.icon_permits).try_acquire_owned() {
+                let _control = self.0.queue_control.lock().await;
                 match store.claim_next_queued(DownloadPool::Icon).await {
                     Ok(Some(record)) => {
                         spawned_any = true;
@@ -1031,6 +1163,8 @@ impl DownloadManager {
                 .or_insert_with(ItemControl::new);
             ctrl.pause = pause.clone();
             ctrl.cancel = cancel.clone();
+            ctrl.pause_closed = false;
+            ctrl.cancel_closed = false;
         }
         tracker.spawn(async move {
             let _permit = permit;
@@ -1294,6 +1428,9 @@ impl DownloadManager {
             && let Some(expected_size) = record.expected_size
         {
             if existing_part_len == expected_size {
+                if let Some(kind) = self.close_actions(id, false, pause, cancel, job_cancel) {
+                    return AttemptOutcome::Interrupted(kind);
+                }
                 if let Ok(v) = store.transition_state(id, DownloadState::Verifying).await {
                     self.emit_change(&v, true).await;
                 }
@@ -1318,6 +1455,9 @@ impl DownloadManager {
                                 code: ErrorCode::DownloadInvalidState,
                                 reason: FailureReason::Internal,
                             };
+                        }
+                        if let Some(control) = self.0.runtime.lock().unwrap().items.get_mut(&id) {
+                            control.pause_closed = false;
                         }
                     }
                 }
@@ -1622,7 +1762,7 @@ impl DownloadManager {
             )
             .await;
 
-        if let Some(kind) = self.current_interrupt(pause, cancel, job_cancel) {
+        if let Some(kind) = self.close_actions(id, false, pause, cancel, job_cancel) {
             return AttemptOutcome::Interrupted(kind);
         }
 
@@ -2039,6 +2179,25 @@ impl DownloadManager {
         .map_err(|_| (ErrorCode::DownloadStorageFailed, FailureReason::Internal))?
     }
 
+    fn close_actions(
+        &self,
+        id: DownloadId,
+        committing: bool,
+        pause: &CancellationToken,
+        cancel: &CancellationToken,
+        job_cancel: &CancellationToken,
+    ) -> Option<InterruptKind> {
+        let mut runtime = self.0.runtime.lock().unwrap();
+        let interrupted = self.current_interrupt(pause, cancel, job_cancel);
+        if interrupted.is_none()
+            && let Some(control) = runtime.items.get_mut(&id)
+        {
+            control.pause_closed = true;
+            control.cancel_closed = committing;
+        }
+        interrupted
+    }
+
     async fn stage_and_commit(
         &self,
         store: &DownloadStore,
@@ -2053,22 +2212,32 @@ impl DownloadManager {
             return AttemptOutcome::Interrupted(kind);
         }
 
-        if let Ok(staged) = store.transition_state(id, DownloadState::Staged).await {
-            self.emit_change(&staged, true).await;
-        }
+        let Ok(staged) = store.transition_state(id, DownloadState::Staged).await else {
+            return AttemptOutcome::PermanentFailure {
+                code: ErrorCode::DownloadStorageFailed,
+                reason: FailureReason::Internal,
+            };
+        };
+        self.emit_change(&staged, true).await;
 
         let cache_lock = self.acquire_cache_lock(&verified.sha256).await;
 
         // Last safe reversible point before entering Committing: honor pending cancel/shutdown.
-        if let Some(kind) = self.current_interrupt(pause, cancel, job_cancel) {
+        if let Some(kind) = self.close_actions(id, true, pause, cancel, job_cancel) {
             drop(cache_lock);
             self.prune_cache_lock(&verified.sha256);
             return AttemptOutcome::Interrupted(kind);
         }
 
-        if let Ok(committing) = store.transition_state(id, DownloadState::Committing).await {
-            self.emit_change(&committing, true).await;
-        }
+        let Ok(committing) = store.transition_state(id, DownloadState::Committing).await else {
+            drop(cache_lock);
+            self.prune_cache_lock(&verified.sha256);
+            return AttemptOutcome::PermanentFailure {
+                code: ErrorCode::DownloadStorageFailed,
+                reason: FailureReason::Internal,
+            };
+        };
+        self.emit_change(&committing, true).await;
 
         let paths = self.0.paths.clone();
         let sha256 = verified.sha256.clone();
@@ -2088,14 +2257,10 @@ impl DownloadManager {
             }
         };
 
-        let pin_delta = {
+        let pinned = {
             let mut runtime = self.0.runtime.lock().unwrap();
             runtime.pin_pending_commit.insert(id);
-            runtime
-                .pinned_waiters
-                .remove(&id)
-                .map(|set| set.len())
-                .unwrap_or(0)
+            runtime.pinned_waiters.remove(&id).unwrap_or_default()
         };
 
         let committed = match store
@@ -2108,7 +2273,7 @@ impl DownloadManager {
                 &verified.sha512,
                 verified.integrity_level,
                 &rel_path,
-                pin_delta,
+                pinned.len(),
             )
             .await
         {
@@ -2129,19 +2294,28 @@ impl DownloadManager {
             }
         };
 
-        let late_pin_delta = {
+        let late_pins = {
             let mut runtime = self.0.runtime.lock().unwrap();
-            runtime.pin_pending_commit.remove(&id);
-            runtime
-                .pinned_waiters
-                .remove(&id)
-                .map(|set| set.len())
-                .unwrap_or(0)
+            if !pinned.is_empty() {
+                runtime.committed_pins.entry(id).or_default().extend(pinned);
+            }
+            runtime.pinned_waiters.remove(&id).unwrap_or_default()
         };
-        if late_pin_delta > 0 {
-            let _ = store
-                .set_cache_pin(&verified.sha256, late_pin_delta as i64)
-                .await;
+        let applied = !late_pins.is_empty()
+            && store
+                .set_cache_pin(&verified.sha256, late_pins.len() as i64)
+                .await
+                .is_ok();
+        {
+            let mut runtime = self.0.runtime.lock().unwrap();
+            if applied {
+                runtime
+                    .committed_pins
+                    .entry(id)
+                    .or_default()
+                    .extend(late_pins);
+            }
+            runtime.pin_pending_commit.remove(&id);
         }
 
         drop(cache_lock);
@@ -2266,7 +2440,13 @@ impl DownloadManager {
         let waiter_id = WaiterId::generate();
         let (tx, _) = watch::channel(WaiterSignal::Pending);
         let mut runtime = self.0.runtime.lock().unwrap();
-        runtime.waiters.entry(id).or_default().insert(waiter_id, tx);
+        runtime.waiters.entry(id).or_default().insert(
+            waiter_id,
+            DownloadWaiter {
+                signal: tx,
+                requires_pin: pin_on_complete,
+            },
+        );
         if pin_on_complete {
             runtime
                 .pinned_waiters
@@ -2279,26 +2459,35 @@ impl DownloadManager {
 
     fn remove_waiter(&self, id: DownloadId, waiter_id: WaiterId) {
         let mut runtime = self.0.runtime.lock().unwrap();
-        if let Some(pinned) = runtime.pinned_waiters.get_mut(&id) {
-            pinned.remove(&waiter_id);
-            if pinned.is_empty() {
-                runtime.pinned_waiters.remove(&id);
-            }
+        runtime.take_pending_pin(id, waiter_id);
+        runtime.take_waiter(id, waiter_id);
+    }
+
+    fn consume_waiter(
+        &self,
+        id: DownloadId,
+        waiter_id: WaiterId,
+        completed: bool,
+    ) -> Result<(), AppError> {
+        let mut runtime = self.0.runtime.lock().unwrap();
+        let waiter = runtime
+            .take_waiter(id, waiter_id)
+            .ok_or_else(|| AppError::new(ErrorCode::ProviderCancelled, "wait_download"))?;
+        runtime.take_pending_pin(id, waiter_id);
+        if completed && waiter.requires_pin && !runtime.take_committed_pin(id, waiter_id) {
+            return Err(AppError::new(
+                ErrorCode::DownloadStorageFailed,
+                "pin_download",
+            ));
         }
-        if let Some(map) = runtime.waiters.get_mut(&id) {
-            map.remove(&waiter_id);
-            if map.is_empty() {
-                runtime.waiters.remove(&id);
-            }
-        }
+        Ok(())
     }
 
     fn notify_waiters_finished(&self, id: DownloadId) {
-        let mut runtime = self.0.runtime.lock().unwrap();
-        runtime.pinned_waiters.remove(&id);
-        if let Some(map) = runtime.waiters.remove(&id) {
-            for (_, tx) in map {
-                let _ = tx.send(WaiterSignal::Finished);
+        let runtime = self.0.runtime.lock().unwrap();
+        if let Some(map) = runtime.waiters.get(&id) {
+            for waiter in map.values() {
+                waiter.signal.send_replace(WaiterSignal::Finished);
             }
         }
     }
@@ -2370,6 +2559,26 @@ impl DownloadManager {
             None
         };
 
+        let mut available_actions = record.state.available_actions(record.error_retryable);
+        if let Some(control) = ctrl {
+            if control.pause_closed {
+                available_actions.retain(|action| *action != DownloadAction::Pause);
+            }
+            if control.cancel_closed {
+                available_actions.retain(|action| *action != DownloadAction::Cancel);
+            }
+        }
+        if ctrl.is_some_and(|control| control.cancel.is_cancelled()) && !record.state.is_terminal()
+        {
+            available_actions.clear();
+        }
+        if runtime
+            .waiters
+            .get(&record.id)
+            .is_some_and(|waiters| waiters.len() > 1)
+        {
+            available_actions.retain(|action| *action != DownloadAction::Cancel);
+        }
         DownloadItemView {
             id: record.id,
             parent_job_id: record.parent_job_id,
@@ -2388,7 +2597,7 @@ impl DownloadManager {
             supports_range: record.supports_range,
             retry_count: record.retry_count,
             artifact_sha256: record.artifact_sha256.clone(),
-            available_actions: record.state.available_actions(record.error_retryable),
+            available_actions,
             failure,
             created_at: record.created_at.clone(),
             updated_at: record.updated_at.clone(),
@@ -2420,7 +2629,7 @@ impl DownloadManager {
         };
 
         if should_emit && self.0.events.receiver_count() > 0 {
-            let summary = if let Ok(all) = self.0.storage.downloads().list_all().await {
+            let summary = if let Ok(all) = self.0.storage.downloads().list_activity().await {
                 let views: Vec<_> = all.iter().map(|r| self.build_view(r)).collect();
                 summarize_views(&views)
             } else {

@@ -1088,21 +1088,9 @@ fn workspace_binds_pin_profile_snapshot_and_consumes_handle_once() {
             )
             .unwrap()
         };
-        assert!(
-            state
-                .take(args(Uuid::new_v4()), vec![], CancellationToken::new())
-                .is_err()
-        );
-        assert!(
-            state
-                .take(args(id), vec![], CancellationToken::new())
-                .is_ok()
-        );
-        assert!(
-            state
-                .take(args(id), vec![], CancellationToken::new())
-                .is_err()
-        );
+        assert!(state.take(args(Uuid::new_v4()), vec![]).is_err());
+        assert!(state.take(args(id), vec![]).is_ok());
+        assert!(state.take(args(id), vec![]).is_err());
         storage.close().await;
     });
 }

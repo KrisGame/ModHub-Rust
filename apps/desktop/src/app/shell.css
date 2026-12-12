@@ -156,12 +156,10 @@
   margin-inline-end: var(--space-2);
 }
 .shell-activity {
-  grid-column: 2;
-  position: sticky;
+  position: fixed;
+  inset-inline-end: var(--shell-inset);
   inset-block-end: var(--shell-inset);
   z-index: var(--z-activity);
-  padding: var(--density-padding);
-  border-radius: var(--radius-md);
 }
 .skip-link {
   position: fixed;
@@ -218,7 +216,7 @@
     block-size: 28px;
   }
   .shell-links {
-    grid-template-columns: repeat(5, minmax(0, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
   .shell-links a {
     justify-content: center;
@@ -243,8 +241,5 @@
   }
   .overview-catalog {
     min-block-size: 0;
-  }
-  .shell-activity {
-    grid-column: 1;
   }
 }

@@ -1219,6 +1219,7 @@ pub struct DownloadItemView {
     pub integrity_level: IntegrityLevel,
     pub supports_range: bool,
     pub retry_count: u32,
+    #[serde(skip_serializing)]
     pub artifact_sha256: Option<String>,
     pub available_actions: Vec<DownloadAction>,
     pub failure: Option<DownloadFailureView>,

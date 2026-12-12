@@ -168,12 +168,22 @@ Rust возвращает `INVALID_REQUEST` и `error.invalid_request` для л
 
 ## Менеджер загрузок
 
-Внутренняя модель и состояние очереди (`modhub::downloads`, `downloads_manager::DownloadManager`) готовят единый типизированный контракт для будущего Adaptive Spatial UI (компактной панели загрузок, страницы загрузок, страницы профиля и контекстного бокового интерфейса); команды Tauri IPC и UI загрузок отнесены к срезу `MH-E07-08`.
+Очередью управляет `downloads_manager::DownloadManager`. Её снимок используется панелью активности и разделом загрузок.
 
 - **Снимок и элементы очереди:** `DownloadQueueSnapshot { sequence, summary: DownloadQueueSummary, items: Vec<DownloadItemView> }`. `DownloadItemView` содержит устойчивый `id: DownloadId`, `parent_job_id`, `kind`, `source`, `pool`, `filename`, исходные `source_project_id`/`source_version_id`/`source_file_id`, `state: DownloadState`, `progress: DownloadProgress { bytes_downloaded, total_bytes, percent, indeterminate }`, `speed_bytes_per_sec`, `eta_seconds`, `integrity_level` (`none | local_fingerprint_only | verified_expected_hash`), `supports_range`, `retry_count`, `artifact_sha256`, `available_actions: Vec<DownloadAction>` (`pause | resume | cancel | retry | remove_from_history | open_official_page`), `failure: Option<DownloadFailureView { code, reason, message_key, retryable }>`, `created_at` и `updated_at`.
 - **Событие прогресса и переходов:** `"download:changed"` (`DownloadChangedEvent { schema_version, sequence, timestamp, entity_id, item, summary }`) с ограничением частоты отправки (`>= 200 мс` для потокового прогресса и немедленной доставкой смен состояний/ошибок).
 - **Коды ошибок загрузок (`error.rs` / `src/shared/ipc/app-error.ts`):** `FILE_RESTRICTED` (`errors.file_restricted`), `HASH_MISMATCH` (`errors.hash_mismatch`), `DISK_FULL` (`errors.disk_full`), `DOWNLOAD_NOT_FOUND` (`errors.download_not_found`), `DOWNLOAD_CAPACITY` (`errors.download_capacity`, `retryable: true`), `DOWNLOAD_INVALID_STATE` (`errors.download_invalid_state`) и `DOWNLOAD_STORAGE_FAILED` (`errors.download_storage_failed`).
 - **Ограничения URL и источников:** ручные/запрещённые маршруты (`DownloadAccess::Manual`, `Blocked`, `Unknown`) отклоняются с `FILE_RESTRICTED` до сетевого вызова, секретные заголовки провайдеров не пересылаются на сторонние CDN или при перенаправлениях, а временные URL с query/fragment (`?`, `#`) не сохраняются в SQLite.
+
+## Глобальная активность и загрузки
+
+| Команда Tauri | Аргументы | Результат |
+|---|---|---|
+| `get_activity_snapshot` | `{}` | Текущая очередь, транзакции с фазой и профилем, связи транзакций с физическими загрузками, состояния восстановления и список JobManager |
+| `control_activity_download` | `{ id: DownloadId, action: pause \| resume \| cancel \| retry }` | Подтверждение действия или `AppError` |
+| `cancel_activity_install` | `{ id: InstallTransactionId }` | Запрос отмены одной транзакции до границы фиксации |
+
+Все три команды доступны локальному окну `main`. События `job:changed`, `download:changed`, `install:changed` и `install:recovery_changed` инициируют повторное чтение. Номера событий сравниваются отдельно по каждому потоку. Backend отдаёт текущие записи и до 64 недавних терминальных загрузок и транзакций каждого вида. Снимок очищает поля восстановления с путями и не сериализует SHA-256 артефакта. Физическая загрузка с несколькими ожидающими потребителями допускает паузу и возобновление, отмена потребителя выполняется через его установку. Повтор физической загрузки проверяет состояние, дедупликацию и лимит очереди. Он не запускает закончившуюся установку заново.
 
 ## Транзакционный движок установки
 

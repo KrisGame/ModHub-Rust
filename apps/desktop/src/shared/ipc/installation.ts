@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { listenActivityEvent } from "./activity-events";
 import {
   isRecord,
   normalizeIpcError,
@@ -35,7 +35,7 @@ export async function applyInstallation(
   let id: string | undefined;
   let last = -1;
   try {
-    off = await listen<unknown>(INSTALL_CHANGED_EVENT, ({ payload }) => {
+    off = await listenActivityEvent(INSTALL_CHANGED_EVENT, (payload) => {
       if (
         !isRecord(payload) ||
         typeof payload.sequence !== "number" ||

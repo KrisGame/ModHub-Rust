@@ -7,6 +7,7 @@ import { ErrorState, LoadingState } from "../shared/ui/RequestStatus";
 import { useRequest } from "../shared/ui/useRequest";
 import { Icon } from "../shared/ui/Spatial";
 import { AppShell } from "./AppShell";
+import { DownloadsPage, GlobalActivity } from "./Activity";
 import { SettingsForm } from "./SettingsForm";
 import { CatalogPage } from "./CatalogPage";
 import { ProfilesPage } from "./profiles/ProfilesPage";
@@ -138,6 +139,7 @@ export function App() {
     <LocaleProvider locale={locale}>
       <AppShell
         theme={settings?.theme}
+        activity={<GlobalActivity />}
         catalog={(visible) => <CatalogPage visible={visible} />}
         profiles={(visible, profileId) => (
           <ProfilesPage visible={visible} profileId={profileId} />
@@ -145,6 +147,7 @@ export function App() {
       >
         {(page) => {
           if (page === "overview") return <Overview />;
+          if (page === "downloads") return <DownloadsPage />;
           if (page === "about") return <AppInfoPanel overview={false} />;
           if (readError && readError.code !== "SETTINGS_INVALID") {
             return <ErrorState error={readError} onRetry={retry} />;

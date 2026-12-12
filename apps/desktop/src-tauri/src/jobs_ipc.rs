@@ -1,7 +1,7 @@
 use modhub::jobs::{CancelResult, JobId, JobList, JobManager, JobSnapshot};
 use serde::Deserialize;
-use tauri::State;
 use tauri::ipc::{InvokeBody, Request};
+use tauri::{AppHandle, Manager, Runtime, State};
 
 use crate::error::AppError;
 
@@ -46,9 +46,30 @@ pub(crate) fn get_job(
 }
 
 #[tauri::command]
-pub(crate) fn cancel_job(
+pub(crate) fn cancel_job<R: Runtime>(
+    app: AppHandle<R>,
     state: State<'_, JobManager>,
     request: Request<'_>,
 ) -> Result<CancelResult, AppError> {
-    state.cancel(job_id(&request, "cancel_job")?)
+    let id = job_id(&request, "cancel_job")?;
+    let download_runner = app
+        .try_state::<crate::DownloadManagerState>()
+        .and_then(|state| {
+            state
+                .inner()
+                .as_ref()
+                .and_then(|manager| manager.active_runner_id())
+        });
+    let install_coordinator = app
+        .try_state::<crate::InstallEngineState>()
+        .and_then(|state| {
+            state
+                .inner()
+                .as_ref()
+                .and_then(|engine| engine.activity_job_id())
+        });
+    if download_runner == Some(id) || install_coordinator == Some(id) {
+        return Err(AppError::invalid_request("cancel_job"));
+    }
+    state.cancel(id)
 }

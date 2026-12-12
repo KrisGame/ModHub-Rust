@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod activity_ipc;
 mod app_info;
 mod app_paths;
 mod catalog;
@@ -37,6 +38,9 @@ type InstallEngineState = Option<InstallEngine>;
 
 fn with_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
     builder.invoke_handler(tauri::generate_handler![
+        activity_ipc::get_activity_snapshot,
+        activity_ipc::control_activity_download,
+        activity_ipc::cancel_activity_install,
         app_info::get_app_info,
         settings_ipc::get_settings,
         settings_ipc::save_settings,
@@ -839,6 +843,70 @@ mod tests {
             "cancelled"
         );
         assert_eq!(read("cancel_job", args), "already_finished");
+    }
+
+    #[test]
+    fn activity_ipc_validates_window_scope_and_exact_arguments() {
+        use serde_json::json;
+        use tauri::Manager;
+        use tauri::async_runtime::block_on;
+
+        let root = tempfile::tempdir().unwrap();
+        let paths = super::AppPaths::from_root(root.path()).unwrap();
+        let storage = block_on(super::Storage::open(&paths)).unwrap();
+        let jobs = modhub::jobs::JobManager::new();
+        let downloads = super::DownloadManager::new(storage.clone(), jobs.clone()).unwrap();
+        let engine =
+            super::InstallEngine::new(storage.clone(), downloads.clone(), jobs.clone()).unwrap();
+        let app = super::with_commands(mock_builder())
+            .build(tauri::generate_context!())
+            .unwrap();
+        app.manage(jobs);
+        app.manage::<super::StorageState>(Ok(storage));
+        app.manage::<super::DownloadManagerState>(Some(downloads));
+        app.manage::<super::InstallEngineState>(Some(engine));
+        let window = |label| {
+            WebviewWindowBuilder::new(&app, label, WebviewUrl::default())
+                .data_directory(root.path().join(label))
+                .build()
+                .unwrap()
+        };
+        let main = window("main");
+        let other = window("other");
+        let result = get_ipc_response(&main, request("get_activity_snapshot", json!({})))
+            .unwrap()
+            .deserialize::<serde_json::Value>()
+            .unwrap();
+        assert_eq!(result["downloads"]["items"], json!([]));
+        assert_eq!(result["installs"], json!([]));
+        assert_eq!(result["recovery"]["profiles"], json!([]));
+        let id = uuid::Uuid::new_v4();
+        for (command, args) in [
+            ("get_activity_snapshot", json!({})),
+            (
+                "control_activity_download",
+                json!({"id": id, "action": "pause"}),
+            ),
+            ("cancel_activity_install", json!({"id": id})),
+        ] {
+            assert!(get_ipc_response(&other, request(command, args.clone())).is_err());
+            let mut remote = request(command, args.clone());
+            remote.url = "https://example.invalid".parse().unwrap();
+            assert!(get_ipc_response(&main, remote).is_err());
+            let mut unexpected = args;
+            unexpected["url"] = json!("https://example.invalid");
+            let error = get_ipc_response(&main, request(command, unexpected)).unwrap_err();
+            assert_eq!(error["code"], "INVALID_REQUEST");
+        }
+        let invalid = get_ipc_response(
+            &main,
+            request(
+                "control_activity_download",
+                json!({"id": id, "action": "remove_from_history"}),
+            ),
+        )
+        .unwrap_err();
+        assert_eq!(invalid["code"], "INVALID_REQUEST");
     }
 
     #[test]

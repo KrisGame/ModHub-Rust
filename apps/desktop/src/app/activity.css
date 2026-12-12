@@ -1,0 +1,228 @@
+.activity-dock {
+  display: grid;
+  gap: var(--space-2);
+  justify-items: end;
+  position: relative;
+}
+
+.activity-trigger,
+.activity-notice,
+.activity-panel-header,
+.activity-details header,
+.activity-row header,
+.activity-workspace-link,
+.activity-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.activity-trigger {
+  box-shadow: var(--shadow);
+}
+
+.activity-popover {
+  inline-size: min(29rem, calc(100vw - var(--shell-inset) * 2));
+  max-block-size: min(42rem, calc(100dvh - var(--shell-inset) * 2 - 60px));
+  padding: var(--density-padding);
+  overflow: auto;
+  overscroll-behavior: contain;
+  position: relative;
+}
+
+.activity-dock button,
+.downloads-workspace button {
+  margin-block-start: 0;
+}
+
+.activity-workspace-link {
+  inline-size: fit-content;
+  margin-block-start: var(--space-2);
+}
+
+.activity-panel-header,
+.activity-details header {
+  justify-content: space-between;
+}
+
+.activity-panel-header h2,
+.activity-details h3,
+.activity-group h3 {
+  margin: 0;
+}
+
+.activity-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-block: var(--space-3);
+  padding: 0;
+}
+
+.activity-counts div {
+  display: flex;
+  gap: var(--space-2);
+  align-items: baseline;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  padding: var(--space-1) var(--space-2);
+}
+
+.activity-counts dt {
+  color: var(--muted);
+}
+
+.activity-counts dd {
+  font-variant-numeric: tabular-nums;
+  margin: 0;
+}
+
+.activity-group {
+  display: grid;
+  align-content: start;
+  min-inline-size: 0;
+  gap: var(--space-2);
+}
+
+.activity-popover .activity-group {
+  margin-block-start: var(--space-4);
+}
+
+.activity-row,
+.activity-details,
+.activity-toolbar {
+  display: grid;
+  align-content: start;
+  gap: var(--space-2);
+  min-inline-size: 0;
+  padding: var(--space-3) var(--density-padding);
+  border-radius: var(--radius-md);
+}
+
+.activity-row header {
+  justify-content: space-between;
+}
+
+.activity-row header button {
+  text-align: start;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.activity-row .ui-badge {
+  text-align: end;
+}
+
+.activity-row p,
+.activity-details p {
+  margin: 0;
+}
+
+.activity-row progress {
+  display: block;
+  inline-size: 100%;
+}
+
+.activity-meter {
+  display: grid;
+  grid-template-rows: 9px auto;
+  gap: var(--space-1);
+}
+
+.activity-meter progress {
+  block-size: 9px;
+}
+
+.activity-metrics {
+  grid-row: 2;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 6ch minmax(7ch, 12ch);
+  gap: var(--space-2);
+  color: var(--muted);
+  font-size: var(--type-small);
+  font-variant-numeric: tabular-nums;
+}
+
+.activity-metrics span {
+  min-inline-size: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.activity-metrics span:nth-child(n + 2) {
+  text-align: end;
+}
+
+.activity-actions {
+  flex-wrap: wrap;
+}
+
+.activity-error {
+  color: var(--danger);
+}
+
+.activity-details {
+  overflow-wrap: anywhere;
+}
+
+.activity-details h4,
+.activity-details ul {
+  margin: 0;
+}
+
+.activity-details ul {
+  padding-inline-start: var(--space-5);
+}
+
+.activity-details h4 {
+  margin-block-start: var(--space-2);
+}
+
+.activity-popover a,
+.downloads-workspace a {
+  color: var(--accent);
+}
+
+.activity-notice {
+  position: absolute;
+  inset-inline-end: 0;
+  inset-block-end: calc(100% + var(--space-2));
+  inline-size: max-content;
+  box-shadow: var(--shadow);
+  max-inline-size: min(22rem, calc(100vw - var(--shell-inset) * 2));
+  border-radius: var(--radius-md);
+  padding: var(--space-2) var(--space-3);
+}
+
+.downloads-workspace,
+.downloads-layout {
+  display: grid;
+  gap: var(--density-gap);
+  align-items: start;
+}
+
+.downloads-workspace {
+  padding-block-end: 3.5rem;
+}
+
+.activity-toolbar {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+@media (width >= 1000px) {
+  .downloads-layout:has(.activity-details) {
+    grid-template-columns: minmax(0, 2fr) minmax(15rem, 1fr);
+  }
+}
+
+@media (width < 560px) {
+  .activity-toolbar {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .downloads-layout .activity-details {
+    grid-row: 1;
+  }
+}

@@ -857,6 +857,54 @@ impl InstallJournalStore {
             .collect()
     }
 
+    pub(crate) async fn list_activity(&self) -> Result<Vec<InstallTransactionRecord>, AppError> {
+        let rows: Vec<TransactionRow> = sqlx::query_as(
+            "SELECT id, schema_version, profile_id, job_id, source_revision, target_revision,
+             source_profile_state, plan_revision, plan_fingerprint, datapack_world, state,
+             commit_stage, lockfile_committed, sqlite_committed, lockfile_had_previous,
+             lockfile_backup_rel_path, lockfile_backup_sha256, error_code, error_message_key,
+             blocked_reason_json, created_at, updated_at, completed_at FROM install_transactions
+             WHERE state NOT IN ('completed', 'rolled_back', 'cancelled', 'failed')
+             OR id IN (
+                 SELECT id FROM install_transactions
+                 WHERE state IN ('completed', 'rolled_back', 'cancelled', 'failed')
+                 ORDER BY updated_at DESC, id DESC LIMIT 64
+             ) ORDER BY updated_at DESC, id DESC",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|_| AppError::new(ErrorCode::InstallStorageFailed, "install_activity_read"))?;
+        rows.into_iter().map(TryInto::try_into).collect()
+    }
+
+    pub(crate) async fn list_activity_downloads(
+        &self,
+    ) -> Result<Vec<(InstallTransactionId, DownloadId)>, AppError> {
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT DISTINCT ops.tx_id, ops.download_id FROM install_transaction_ops ops
+             JOIN install_transactions tx ON tx.id = ops.tx_id
+             WHERE ops.download_id IS NOT NULL AND (
+                 tx.state NOT IN ('completed', 'rolled_back', 'cancelled', 'failed')
+                 OR tx.id IN (
+                     SELECT id FROM install_transactions
+                     WHERE state IN ('completed', 'rolled_back', 'cancelled', 'failed')
+                     ORDER BY updated_at DESC, id DESC LIMIT 64
+                 )
+             ) ORDER BY ops.tx_id, ops.download_id",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|_| AppError::new(ErrorCode::InstallStorageFailed, "install_activity_read"))?;
+        rows.into_iter()
+            .map(|(tx, download)| {
+                Ok((
+                    InstallTransactionId::parse_str(&tx)?,
+                    DownloadId::parse_str(&download)?,
+                ))
+            })
+            .collect()
+    }
+
     pub(crate) async fn transition_transaction_state(
         &self,
         id: InstallTransactionId,

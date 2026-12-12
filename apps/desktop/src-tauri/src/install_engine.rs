@@ -12,7 +12,7 @@ pub(crate) use local::{
 };
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet, VecDeque},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -210,7 +210,10 @@ struct RuntimeState {
     coordinator_active: bool,
     coordinator_job_id: Option<JobId>,
     active_txs: BTreeMap<InstallTransactionId, CancellationToken>,
+    committing_txs: BTreeSet<InstallTransactionId>,
     active_pins: BTreeMap<InstallTransactionId, Vec<String>>,
+    activity: VecDeque<InstallTransactionView>,
+    activity_downloads: BTreeMap<InstallTransactionId, BTreeSet<DownloadId>>,
 }
 
 #[derive(Clone)]
@@ -336,6 +339,7 @@ impl Drop for ActiveTxGuard {
     fn drop(&mut self) {
         let mut runtime = self.inner.runtime.lock().unwrap();
         runtime.active_txs.remove(&self.tx_id);
+        runtime.committing_txs.remove(&self.tx_id);
         if runtime.active_txs.is_empty() {
             self.inner.coordinator_notify.notify_one();
         }
@@ -428,9 +432,42 @@ impl InstallEngine {
         self.0.events.subscribe()
     }
 
+    pub(crate) fn activity_snapshot(
+        &self,
+    ) -> (
+        Vec<InstallTransactionView>,
+        Vec<(InstallTransactionId, DownloadId)>,
+    ) {
+        let runtime = self.0.runtime.lock().unwrap();
+        let downloads = runtime
+            .activity_downloads
+            .iter()
+            .flat_map(|(&tx, ids)| ids.iter().map(move |&id| (tx, id)))
+            .collect();
+        (runtime.activity.iter().cloned().collect(), downloads)
+    }
+
+    pub(crate) fn activity_job_id(&self) -> Option<JobId> {
+        self.current_job_id()
+    }
+
+    pub(crate) async fn cancel_activity_transaction(
+        &self,
+        id: InstallTransactionId,
+    ) -> Result<(), AppError> {
+        let transaction = self.0.storage.install().get_transaction(id).await?;
+        if transaction.state.is_cancellable() && self.cancel_transaction(id) {
+            Ok(())
+        } else {
+            Err(AppError::invalid_request("cancel_activity_install"))
+        }
+    }
+
     pub(crate) fn cancel_transaction(&self, tx_id: InstallTransactionId) -> bool {
         let runtime = self.0.runtime.lock().unwrap();
-        if let Some(token) = runtime.active_txs.get(&tx_id) {
+        if !runtime.committing_txs.contains(&tx_id)
+            && let Some(token) = runtime.active_txs.get(&tx_id)
+        {
             token.cancel();
             true
         } else {
@@ -1537,6 +1574,14 @@ impl InstallEngine {
                 .map_err(|e| (e, None))?;
 
             let dl_id = enqueued.item.id;
+            self.0
+                .runtime
+                .lock()
+                .unwrap()
+                .activity_downloads
+                .entry(prepared.tx_id)
+                .or_default()
+                .insert(dl_id);
             let final_item = if let Some(waiter_id) = enqueued.waiter_id {
                 let downloads = self.0.downloads.clone();
                 match cancel
@@ -2158,7 +2203,11 @@ impl InstallEngine {
         cancel: &CancellationToken,
     ) -> Result<InstallTransactionView, AppError> {
         const OP: &str = "commit_install_transaction";
-        if cancel.is_cancelled() {
+        let accepts_commit = {
+            let mut runtime = self.0.runtime.lock().unwrap();
+            !cancel.is_cancelled() && runtime.committing_txs.insert(prepared.tx_id)
+        };
+        if !accepts_commit {
             return Err(self
                 .handle_post_backup_failure(
                     prepared,
@@ -2810,6 +2859,26 @@ impl InstallEngine {
     }
 
     fn emit_view(&self, transaction: InstallTransactionView) {
+        // Keep all live transactions and a bounded tail of observed terminal views.
+        let mut runtime = self.0.runtime.lock().unwrap();
+        if let Some(position) = runtime
+            .activity
+            .iter()
+            .position(|view| view.transaction_id == transaction.transaction_id)
+        {
+            runtime.activity.remove(position);
+        }
+        runtime.activity.push_front(transaction.clone());
+        if let Some(position) = runtime
+            .activity
+            .iter()
+            .enumerate()
+            .filter_map(|(index, view)| view.state.is_terminal().then_some(index))
+            .nth(64)
+            && let Some(evicted) = runtime.activity.remove(position)
+        {
+            runtime.activity_downloads.remove(&evicted.transaction_id);
+        }
         let seq = self.0.sequence.fetch_add(1, Ordering::AcqRel) + 1;
         let ts = SystemTime::now()
             .duration_since(UNIX_EPOCH)
