@@ -149,11 +149,21 @@ def check_links(path, source_lines):
                 raise Invalid(f"Invalid specification heading link in {path.relative_to(ROOT)}")
 
 
+def validate_plugins(plugins):
+    if not isinstance(plugins, dict):
+        raise Invalid("Expected a plugin table.")
+    for name, options in plugins.items():
+        if (name != "tokeneconomizer@modhub-local" or not isinstance(options, dict)
+                or set(options) != {"enabled"} or type(options["enabled"]) is not bool):
+            raise Invalid("Only the reviewed local plugin's boolean enabled flag is allowed.")
+
+
 def verify_project():
     all_skills = skills()
     all_roles = roles()
     config = toml_data(ROOT / ".codex" / "config.toml")
-    if set(config) - {"agents", "mcp_servers"} or config.get("agents") != {
+    validate_plugins(config.get("plugins", {}))
+    if set(config) - {"agents", "mcp_servers", "plugins"} or config.get("agents") != {
         "max_concurrent_threads_per_session": 1,
     } or type(config["agents"]["max_concurrent_threads_per_session"]) is not int:
         raise Invalid("Unexpected project config or child-agent limit.")
