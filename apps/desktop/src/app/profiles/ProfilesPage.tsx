@@ -257,6 +257,7 @@ export function ProfilesPage({
           ) : workspace.result.ok ? (
             <ProfileWorkspace
               key={profileId}
+              visible={visible}
               profile={workspace.result.data}
               recovery={recovery.get(profileId)}
               onAction={onAction}

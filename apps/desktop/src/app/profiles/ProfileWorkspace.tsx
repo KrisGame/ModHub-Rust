@@ -5,6 +5,7 @@ import type { ProfileCardRecoveryState } from "../../shared/ipc/install";
 import { ContextPanel, Icon, Tabs } from "../../shared/ui/Spatial";
 import { blockedReason, loaderNames } from "./profile-library";
 import type { ProfileAction } from "./profile-library";
+import { ProfileLocalContent } from "./ProfileLocalContent";
 
 export function ProfileStatus({
   profile,
@@ -48,11 +49,13 @@ export function ProfileActions({
   recovery,
   onAction,
   compact,
+  busy = false,
 }: {
   profile: Profile;
   recovery?: ProfileCardRecoveryState;
   onAction: (action: ProfileAction, profile: Profile) => void;
   compact?: boolean;
+  busy?: boolean;
 }) {
   const t = useTranslate();
   const actions: ProfileAction[] = [
@@ -81,7 +84,9 @@ export function ProfileActions({
       </summary>
       <div className="profile-action-menu ui-surface">
         {actions.map((action) => {
-          const reason = blockedReason(action, profile, recovery);
+          const reason = busy
+            ? "local.mutationPending"
+            : blockedReason(action, profile, recovery);
           return (
             <div key={action}>
               <button
@@ -112,13 +117,16 @@ export function ProfileWorkspace({
   profile,
   recovery,
   onAction,
+  visible,
 }: {
   profile: Profile;
   recovery?: ProfileCardRecoveryState;
   onAction: (action: ProfileAction, profile: Profile) => void;
+  visible: boolean;
 }) {
   const t = useTranslate();
   const [tab, setTab] = useState<WorkspaceTab>("overview");
+  const [localBusy, setLocalBusy] = useState(false);
   const unavailable = t("profiles.defaultValue");
   const editBlocked = blockedReason("edit", profile, recovery);
 
@@ -142,9 +150,10 @@ export function ProfileWorkspace({
           profile={profile}
           recovery={recovery}
           onAction={onAction}
+          busy={localBusy}
         />
       </section>
-      <div className="profile-workspace-grid">
+      <div className="profile-workspace-grid" data-local={tab === "local"}>
         <section
           className="ui-surface profile-workspace-body"
           aria-label={t("profiles.workspace")}
@@ -217,7 +226,7 @@ export function ProfileWorkspace({
                     </dl>
                     <button
                       type="button"
-                      disabled={Boolean(editBlocked)}
+                      disabled={Boolean(editBlocked) || localBusy}
                       onClick={() => onAction("edit", profile)}
                     >
                       {t("profiles.action.edit")}
@@ -232,9 +241,12 @@ export function ProfileWorkspace({
                 value: "local",
                 label: t("catalogLocal"),
                 panel: (
-                  <p className="profile-tab-content">
-                    {t("profiles.localUnavailable")}
-                  </p>
+                  <ProfileLocalContent
+                    profile={profile}
+                    recovery={recovery}
+                    onBusy={setLocalBusy}
+                    active={visible && tab === "local"}
+                  />
                 ),
               },
               {
@@ -251,6 +263,7 @@ export function ProfileWorkspace({
         </section>
         <ContextPanel
           className="profile-inspector"
+          hidden={tab === "local"}
           aria-labelledby="profile-environment-title"
         >
           <h3 id="profile-environment-title">

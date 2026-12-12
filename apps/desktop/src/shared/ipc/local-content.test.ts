@@ -3,6 +3,7 @@ import { expect, it, vi } from "vitest";
 import {
   identifyLocalContent,
   importLocalContent,
+  previewContentActivity,
   setContentActivity,
   watchProfileContent,
 } from "./local-content";
@@ -39,6 +40,87 @@ it("imports user-selected bytes with bounded, ASCII metadata and no host path", 
     expected_revision: "rev",
     filename: "мод.jar",
     datapack_world: null,
+  });
+});
+
+it("keeps a dependency block and the linked installed entries from native preview", async () => {
+  const preview = {
+    profile_revision: "before",
+    snapshot_fingerprint: "generation",
+    blocked_reason: "required_dependents",
+    coverage: "partial",
+    affected_entries: ["managed:consumer"],
+  };
+  mockedInvoke.mockResolvedValueOnce(preview);
+  expect(
+    await previewContentActivity({
+      profile_id: "profile",
+      entry_key: "managed:library",
+      enabled: false,
+    }),
+  ).toEqual({ ok: true, data: preview });
+});
+
+it("returns exact, probable, no-match and unavailable source results independently", async () => {
+  const exact = {
+    source: "modrinth",
+    confidence: "exact_file",
+    project: { source: "modrinth", id: "project" },
+    file: {
+      version: { source: "modrinth", id: "v" },
+      external_file: "archive.jar",
+    },
+  };
+  const probable = {
+    source: "curseforge",
+    confidence: "probable_project",
+    project: { source: "curseforge", id: 8 },
+    file: null,
+  };
+  const unavailable = {
+    source: "curseforge",
+    confidence: "unavailable",
+    project: null,
+    file: null,
+  };
+  const noMatch = {
+    source: "modrinth",
+    confidence: "unknown",
+    project: null,
+    file: null,
+  };
+  for (const data of [
+    [exact, unavailable],
+    [noMatch, probable],
+  ]) {
+    mockedInvoke.mockResolvedValueOnce(data);
+    expect(await identifyLocalContent("profile", "local:archive")).toEqual({
+      ok: true,
+      data,
+    });
+  }
+});
+
+it("passes the user's world selection and preserves a native revision conflict", async () => {
+  const error = {
+    code: "PROFILE_REVISION_MISMATCH",
+    message_key: "error.profile_revision_mismatch",
+    params: {},
+    retryable: false,
+    correlation_id: "ipc-42",
+  };
+  mockedInvoke.mockRejectedValueOnce(error);
+  const file = new File(["archive"], "data.zip");
+  expect(await importLocalContent("profile", "rev", file, "Build")).toEqual({
+    ok: false,
+    error,
+  });
+  const [, , options] = mockedInvoke.mock.lastCall ?? [];
+  expect(
+    JSON.parse(new Headers(options?.headers).get("x-modhub-import") ?? ""),
+  ).toMatchObject({
+    datapack_world: "Build",
+    expected_revision: "rev",
   });
 });
 
