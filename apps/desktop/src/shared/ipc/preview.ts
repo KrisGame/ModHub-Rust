@@ -390,7 +390,7 @@ export interface InstallPlanDto {
   profile_snapshot?: ProfileInstalledSnapshotDto | null;
 }
 
-function isPlanDto(value: unknown): value is InstallPlanDto {
+export function isPlanDto(value: unknown): value is InstallPlanDto {
   if (!value || typeof value !== "object") return false;
   const obj = value as Record<string, unknown>;
   return (

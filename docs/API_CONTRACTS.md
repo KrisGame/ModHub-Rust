@@ -206,7 +206,17 @@ Rust возвращает `INVALID_REQUEST` и `error.invalid_request` для л
 | `apply_profile_updates` | `{ request: { profile_id, plan_revision, expected_freshness } }` | Транзакция `InstallTransactionView` через `InstallEngine::execute_plan` с повторной проверкой `FreshnessSnapshot` и `ConfirmationToken` |
 | `preview_profile_migration` | `{ request: { revision, profile_id, target_game_version, target_loader, target_loader_version?, java_version?, side?, datapack_world?, policy, decisions, relationship_choices, confirmations } }` | `ProfileMigrationPreviewDto`: сравнение окружений, `world_safety` (`saves_preserved`, `config_preserved`, `auto_conversion_performed: false`, `world_compatibility_guaranteed: false`), оценки по файлам, сводка, `InstallPlanDto`, `can_apply` |
 | `apply_profile_migration` | `{ request: { profile_id, plan_revision, expected_freshness } }` | Транзакция `InstallTransactionView` через `InstallEngine::execute_plan` с verified pre-migration backup (`saves/`, `config/`, `lockfile.json`), обратимым отключением `.disabled` и атомарной фиксацией целевого окружения |
-| `cancel_profile_plan` | `{ revision }` | Кооперативная отмена активного планирования или исполнения с переданной UUID v4 ревизией (`{ cancelled: boolean }`) |
+| `cancel_profile_plan` | `{ revision }` | Кооперативная отмена активного планирования или исполнения с переданной UUID v4 ревизией (пустой ответ, результат определяется по состоянию операции) |
 | `list_profile_backups` | `{ profile_id }` | Список верифицированных резервных копий профиля (`ProfileBackupSummary` без сырых путей хоста и флагом `world_compatibility_guaranteed: false`) |
 
-Для постепенного внедрения Adaptive Spatial UI в `src/app/profile-updates.ts` подготовлены модели `UpdateListState`, `VersionComparisonView`, `UpdateBlockReasonView`, `MigrationPreviewState`, `ChangeSummaryView`, `ContextDetailsPanelModel`, `GlobalActivityPanelState` и RU/EN ключи `updates.*`, `migration.*` и `activity.install.*` в `src/shared/i18n/messages.ts`.
+Интерфейс использует модели `UpdateListState` и `MigrationPreviewState` из `src/app/profile-updates.ts`. Команды и ошибки локализованы в RU/EN. Коды технической диагностики Resolver доступны в подробностях.
+
+### Применение в MH-E07-08G
+
+В ответ list_profile_backups добавлено поле `transaction_id: string | null` из существующей связи SQLite. Отсутствие связи не подтверждает создание копии для текущего запуска. Проверка хешей относится ко времени создания. IPC не выдаёт путь к архиву.
+
+При подтверждении действия UI повторяет планирование с исходной UUID ревизии и добавляет только выданный для этого действия токен. Изменение набора файлов, политики или окружения сбрасывает подтверждения. Apply получает только `profile_id`, `plan_revision` и `expected_freshness`. Ключи отключаемых файлов участвуют в отпечатке снимка. Повторно использовать подтверждение отключения для удаления нельзя.
+
+При неполном графе, отклонённых подтверждениях, конфликте, ручном маршруте или устаревшем снимке выполнение блокируется. Статус `partially_resolved` возможен при неизвестных метаданных даже для полного графа. UI показывает замечания, требует явное согласие и учитывает `can_apply`. Окончательная проверка принадлежит Rust `verify_executable`. Успех требует совпадения профиля, исходной ревизии и итога `completed / finalized`.
+
+События `install:changed`, `install:recovery_changed`, `download:changed` и `job:changed` обслуживает существующий Activity Center. Внутреннее событие UI `modhub:installation-settled` инициирует повторное чтение профиля и цели каталога. После успешного применения повторная проверка ограничена затронутым профилем.

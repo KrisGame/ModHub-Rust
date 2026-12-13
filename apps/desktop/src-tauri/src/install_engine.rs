@@ -1925,6 +1925,22 @@ impl InstallEngine {
             .await
             .map_err(|e| (e, None))?;
 
+        let total_mutating = prepared
+            .ops
+            .iter()
+            .filter(|op| op.action_kind.mutates_disk())
+            .count();
+
+        self.emit_progress_view(
+            prepared,
+            job_id,
+            InstallTransactionState::BackingUp,
+            CommitStage::NotStarted,
+            InstallProgress::indeterminate(InstallPhase::BackingUp, 0, total_mutating, 0, None),
+            integrity_summary,
+            None,
+        );
+
         // Back up existing lockfile.json (if present) BEFORE any file backup/apply
         // or rollback point so `lockfile_had_previous` is always accurate.
         let paths = self.0.storage.paths().clone();
@@ -2001,22 +2017,6 @@ impl InstallEngine {
                 .await
                 .map_err(|e| (e, None))?;
         }
-
-        let total_mutating = prepared
-            .ops
-            .iter()
-            .filter(|op| op.action_kind.mutates_disk())
-            .count();
-
-        self.emit_progress_view(
-            prepared,
-            job_id,
-            InstallTransactionState::BackingUp,
-            CommitStage::NotStarted,
-            InstallProgress::indeterminate(InstallPhase::BackingUp, 0, total_mutating, 0, None),
-            integrity_summary,
-            None,
-        );
 
         // Step 4a: Back up existing files before modifying or removing anything.
         #[cfg(test)]
@@ -2981,6 +2981,7 @@ fn compute_live_freshness(
         Some(&resolved.snapshot.state_fingerprint),
         context.datapack_world.as_deref(),
     );
+    let state_digest = bind_disabled_entries(state_digest, &context.disable_entry_keys)?;
     let state_digest = bind_workspace(state_digest, context.workspace.as_ref())?;
     compute_freshness_snapshot_with_state_digest(
         &resolve_request,
@@ -3161,6 +3162,22 @@ impl AppErrorExt for AppError {
 
 #[cfg(test)]
 mod tests;
+
+// Disable and remove share a resolver removal. Their confirmations must not be interchangeable.
+pub(crate) fn bind_disabled_entries(
+    digest: Option<String>,
+    keys: &BTreeSet<String>,
+) -> Result<Option<String>, AppError> {
+    if keys.is_empty() {
+        return Ok(digest);
+    }
+    let encoded = serde_json::to_string(keys)
+        .map_err(|_| AppError::invalid_request("preview_profile_migration"))?;
+    Ok(Some(format!(
+        "{}:disable:{encoded}",
+        digest.unwrap_or_default()
+    )))
+}
 
 // The resolver hashes this context, including target pins, before issuing confirmation tokens.
 pub(crate) fn bind_workspace(

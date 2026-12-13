@@ -59,6 +59,11 @@ it("plans and applies updates and migrations using expected freshness", async ()
   const plan = {
     revision: "plan-1",
     status: "fully_resolved",
+    selections: [],
+    compatibility_findings: [],
+    alternatives: [],
+    alternative_search: { incomplete: [] },
+    rejected_confirmations: [],
     actions: [],
     relationships: [],
     issues: [],
@@ -80,6 +85,9 @@ it("plans and applies updates and migrations using expected freshness", async ()
       profile_id: "p1",
       profile_revision: "rev-1",
       snapshot_fingerprint: "fp-1",
+      stale: false,
+      complete: true,
+      warnings: [],
       entries: [],
       summary: {},
     },
@@ -167,7 +175,15 @@ it("plans and applies updates and migrations using expected freshness", async ()
     items: [],
     summary: {},
     warnings: [],
-    plan,
+    plan: {
+      ...plan,
+      revision: "mig-1",
+      freshness: {
+        revision: "mig-1",
+        profile_revision: "rev-2",
+        snapshot_fingerprint: "fp-2",
+      },
+    },
   });
   const migRes = await previewProfileMigration({
     revision: "mig-1",
@@ -227,6 +243,7 @@ it("plans and applies updates and migrations using expected freshness", async ()
   mockedInvoke.mockResolvedValueOnce([
     {
       backup_id: "b1",
+      transaction_id: "tx-2",
       profile_id: "p1",
       profile_revision: "rev-2",
       reason: "profile_migration",
@@ -250,4 +267,42 @@ it("rejects malformed backup responses", async () => {
   mockedInvoke.mockResolvedValueOnce([{ bad: true }]);
   const res = await listProfileBackups("p1");
   expect(res.ok).toBe(false);
+});
+
+it("rejects late profile and malformed snapshot responses", async () => {
+  const report = {
+    profile_id: "wrong",
+    profile_revision: "r",
+    snapshot_fingerprint: "fp",
+    complete: true,
+    stale: false,
+    summary: {},
+    warnings: [],
+    entries: [],
+  };
+  mockedInvoke.mockResolvedValueOnce(report);
+  expect((await checkProfileUpdates({ profile_id: "p" })).ok).toBe(false);
+  mockedInvoke.mockResolvedValueOnce({
+    ...report,
+    profile_id: "p",
+    entries: [{ status: "future" }],
+  });
+  expect((await checkProfileUpdates({ profile_id: "p" })).ok).toBe(false);
+  mockedInvoke.mockResolvedValueOnce({
+    profile_id: "p",
+    revision: "r",
+    plan: {},
+    summary: {},
+    check: report,
+    can_apply: true,
+  });
+  expect(
+    (
+      await planProfileUpdates({
+        profile_id: "p",
+        revision: "r",
+        scope: { kind: "all_eligible" },
+      })
+    ).ok,
+  ).toBe(false);
 });

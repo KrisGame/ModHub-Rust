@@ -56,6 +56,7 @@ export function ProfilesPage({
       window.removeEventListener("modhub:installation-settled", refresh);
   }, [refresh]);
   const recovery = useProfileRecovery(refresh);
+
   const libraryActive = visible && profileId === null;
   const route = profileId === null ? "#profiles" : profileRoute(profileId);
   const activeDialog =
@@ -68,12 +69,13 @@ export function ProfilesPage({
   const readLibrary = useCallback(async () => {
     return libraryActive ? listProfiles(true) : null;
   }, [libraryActive]);
+  const workspaceId = visible ? profileId : selected;
   const readWorkspace = useCallback(async () => {
-    return visible && profileId ? getProfile(profileId) : null;
-  }, [visible, profileId]);
+    return workspaceId ? getProfile(workspaceId) : null;
+  }, [workspaceId]);
   const library = useRequest(readLibrary, { refreshKey: epoch });
   const workspace = useRequest(readWorkspace, {
-    refreshKey: epoch,
+    refreshKey: epoch * 2 + Number(visible),
     resetOnRequestChange: true,
   });
   const all = library.result?.ok ? library.result.data : undefined;
@@ -130,7 +132,7 @@ export function ProfilesPage({
           <ErrorState error={notice} />
         </div>
       )}
-      {profileId === null ? (
+      {!workspaceId ? (
         <>
           <div className="profile-library-toolbar ui-surface">
             <SearchInput
@@ -261,10 +263,10 @@ export function ProfilesPage({
             <LoadingState label={t("profiles.loading")} />
           ) : workspace.result.ok ? (
             <ProfileWorkspace
-              key={profileId}
+              key={workspaceId}
               visible={visible}
               profile={workspace.result.data}
-              recovery={recovery.get(profileId)}
+              recovery={recovery.get(workspaceId)}
               onAction={onAction}
             />
           ) : (

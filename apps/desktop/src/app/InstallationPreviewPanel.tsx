@@ -652,11 +652,13 @@ export function InstallationPreviewPanel({
 }
 
 function ActionRow({
+  disabling,
   action,
   locale,
   isPlanStale,
   onConfirm,
 }: {
+  disabling?: boolean;
   action: ReconciledActionDto;
   locale: string;
   isPlanStale: boolean;
@@ -672,7 +674,7 @@ function ActionRow({
     <li className={`preview-action preview-action-${action.kind}`}>
       <div className="preview-action-head">
         <span className="preview-badge">
-          {t(actionKindLabels[action.kind])}
+          {t(disabling ? "changes.disable" : actionKindLabels[action.kind])}
         </span>
         <strong>{label}</strong>
         {action.target_version_number && (
@@ -707,7 +709,9 @@ function ActionRow({
         )}
         {action.causes.map((cause) => (
           <code key={cause} className="preview-cause">
-            {describe(cause, t)}
+            {disabling && cause === "user_requested_removal"
+              ? t("changes.disable")
+              : describe(cause, t)}
           </code>
         ))}
         {action.conflict_reasons.map((reason) => (
@@ -731,14 +735,16 @@ function ActionRow({
         <div className="preview-action-cta">
           {action.installed && <strong>{action.installed.filename} → </strong>}
           <strong>
-            {action.proposed_kind &&
-            Object.hasOwn(actionKindLabels, action.proposed_kind)
-              ? t(
-                  actionKindLabels[
-                    action.proposed_kind as ReconciledActionKind
-                  ],
-                )
-              : action.proposed_kind}
+            {disabling
+              ? t("changes.disable")
+              : action.proposed_kind &&
+                  Object.hasOwn(actionKindLabels, action.proposed_kind)
+                ? t(
+                    actionKindLabels[
+                      action.proposed_kind as ReconciledActionKind
+                    ],
+                  )
+                : action.proposed_kind}
           </strong>
           <span>
             {action.confirmation.reasons
@@ -866,12 +872,12 @@ function RelationshipRow({
   );
 }
 
-function AlternativeRow({
+export function AlternativeRow({
   alternative,
   onApply,
 }: {
   alternative: AlternativeDto;
-  onApply: DraftPreviewModel["applyAlternative"];
+  onApply?: DraftPreviewModel["applyAlternative"];
 }) {
   const t = useTranslate();
   const change = alternative.change;
@@ -887,9 +893,11 @@ function AlternativeRow({
       <span>
         <code>{change.kind}</code> · {summary}
       </span>
-      <button type="button" onClick={() => onApply(alternative)}>
-        {t("previewApplyAlternative")}
-      </button>
+      {onApply && (
+        <button type="button" onClick={() => onApply(alternative)}>
+          {t("previewApplyAlternative")}
+        </button>
+      )}
     </li>
   );
 }
@@ -993,12 +1001,14 @@ function ApplyBar({ workspace: w }: { workspace: Installation }) {
 }
 
 export function PlanActions({
+  disabledKeys,
   actions,
   roots,
   locale,
   stale,
   confirm,
 }: {
+  disabledKeys?: ReadonlySet<string>;
   actions: ReconciledActionDto[];
   roots: string[];
   locale: string;
@@ -1042,7 +1052,12 @@ export function PlanActions({
                   ? "previewSelections"
                   : "workspaceAuto",
               )}{" "}
-              · {t(actionKindLabels[a.kind])}
+              ·{" "}
+              {t(
+                a.installed && disabledKeys?.has(a.installed.key)
+                  ? "changes.disable"
+                  : actionKindLabels[a.kind],
+              )}
             </small>
             <strong>
               {a.target_filename ??
@@ -1054,6 +1069,9 @@ export function PlanActions({
       </div>
       <ul className="preview-list">
         <ActionRow
+          disabling={
+            !!action.installed && disabledKeys?.has(action.installed.key)
+          }
           key={selected}
           action={action}
           locale={locale}

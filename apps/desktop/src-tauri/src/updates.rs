@@ -354,6 +354,7 @@ pub struct MigrationChangeSummary {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct ProfileBackupSummary {
+    pub transaction_id: Option<Uuid>,
     pub backup_id: Uuid,
     pub profile_id: ProfileId,
     pub profile_revision: Uuid,

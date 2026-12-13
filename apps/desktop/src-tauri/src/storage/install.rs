@@ -452,6 +452,7 @@ impl TryFrom<MigrationRow> for TransactionMigrationRecord {
 
 #[derive(Clone, Debug, FromRow)]
 struct BackupRow {
+    tx_id: Option<String>,
     id: String,
     profile_id: String,
     profile_revision: String,
@@ -485,6 +486,12 @@ impl TryFrom<BackupRow> for ProfileBackupSummary {
         let total_bytes = u64::try_from(row.total_bytes).map_err(|_| storage_err())?;
         Ok(Self {
             backup_id,
+            transaction_id: row
+                .tx_id
+                .as_deref()
+                .map(Uuid::parse_str)
+                .transpose()
+                .map_err(|_| storage_err())?,
             profile_id,
             profile_revision,
             reason: row.reason,
@@ -791,7 +798,7 @@ impl InstallJournalStore {
         profile_id: ProfileId,
     ) -> Result<Vec<ProfileBackupSummary>, AppError> {
         let rows: Vec<BackupRow> = sqlx::query_as(
-            "SELECT id, profile_id, profile_revision, reason, \
+            "SELECT id, tx_id, profile_id, profile_revision, reason, \
              source_game_version, source_loader_family, source_loader_version, \
              target_game_version, target_loader_family, target_loader_version, \
              file_count, total_bytes, created_at \

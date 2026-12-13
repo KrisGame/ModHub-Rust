@@ -53,6 +53,13 @@ export function CatalogPage({ visible }: { visible: boolean }) {
   );
   const [view, setView] = useState<CatalogView>("grid");
   const [opened, setOpened] = useState<string>();
+  const [profileEpoch, refreshProfiles] = useState(0);
+  useEffect(() => {
+    const refresh = () => refreshProfiles((value) => value + 1);
+    window.addEventListener("modhub:installation-settled", refresh);
+    return () =>
+      window.removeEventListener("modhub:installation-settled", refresh);
+  }, []);
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [profilesError, setProfilesError] = useState(false);
   const [target, setTarget] = useState<Profile>();
@@ -84,12 +91,18 @@ export function CatalogPage({ visible }: { visible: boolean }) {
           }));
 
           setOpened(undefined);
-        } else if (
-          current.revision !== target.revision &&
-          (current.game_version !== target.game_version ||
-            current.loader !== target.loader ||
-            current.loader_version !== target.loader_version)
-        ) {
+        } else if (current.revision !== target.revision) {
+          if (
+            current.game_version !== target.game_version ||
+            current.loader !== target.loader
+          ) {
+            setFilters((previous) =>
+              targetFilters(
+                { ...previous, gameVersion: undefined, loader: undefined },
+                current,
+              ),
+            );
+          }
           setTarget(current);
           setOpened(undefined);
         }
@@ -105,7 +118,7 @@ export function CatalogPage({ visible }: { visible: boolean }) {
     return () => {
       active = false;
     };
-  }, [visible, target, installation.busy]);
+  }, [visible, target, installation.busy, profileEpoch]);
   const draftProjectKeys = useMemo(
     () =>
       new Set(

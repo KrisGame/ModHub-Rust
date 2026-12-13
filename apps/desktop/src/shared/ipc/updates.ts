@@ -20,6 +20,7 @@ import type {
   PreviewSide,
   RelationshipChoiceDto,
 } from "./preview";
+import { isPlanDto } from "./preview";
 import type { ProfileLoader } from "./profiles";
 import type { VersionId } from "./project";
 
@@ -383,6 +384,7 @@ export interface InstallTransactionView {
 }
 
 export interface ProfileBackupSummary {
+  transaction_id: string | null;
   backup_id: string;
   profile_id: string;
   profile_revision: string;
@@ -561,6 +563,20 @@ export function toGlobalActivityInstallItem(
   };
 }
 
+function strings(value: unknown) {
+  return (
+    Array.isArray(value) && value.every((item) => typeof item === "string")
+  );
+}
+function isEntry(value: unknown): value is Record<string, unknown> {
+  return (
+    isRecord(value) &&
+    typeof value.entry_key === "string" &&
+    typeof value.title === "string" &&
+    typeof value.filename === "string" &&
+    typeof value.status === "string"
+  );
+}
 function isUpdateCheckReport(
   value: unknown,
 ): value is ProfileUpdateCheckReport {
@@ -569,34 +585,82 @@ function isUpdateCheckReport(
     typeof value.profile_id === "string" &&
     typeof value.profile_revision === "string" &&
     typeof value.snapshot_fingerprint === "string" &&
+    typeof value.complete === "boolean" &&
+    typeof value.stale === "boolean" &&
+    strings(value.warnings) &&
     Array.isArray(value.entries) &&
+    value.entries.every(
+      (e: unknown) =>
+        isEntry(e) &&
+        !!updateStatusMessageKey(e.status as UpdateItemStatus) &&
+        typeof e.auto_selectable === "boolean" &&
+        typeof e.selected_by_default === "boolean" &&
+        strings(e.compatibility_notes) &&
+        (e.candidate === null ||
+          (isRecord(e.candidate) &&
+            isRecord(e.candidate.candidate_file_id) &&
+            isRecord(e.candidate.candidate_version_id) &&
+            isRecord(e.candidate.candidate_project))),
+    ) &&
     isRecord(value.summary)
   );
 }
 
-function isUpdatePlanPreview(value: unknown): value is UpdatePlanPreviewDto {
+function isPreview(value: unknown): value is Record<string, unknown> {
+  if (!isRecord(value) || !isPlanDto(value.plan)) return false;
+  const p = value.plan;
   return (
-    isRecord(value) &&
+    typeof value.profile_id === "string" &&
+    typeof value.profile_revision === "string" &&
+    typeof value.snapshot_fingerprint === "string" &&
     typeof value.revision === "string" &&
     typeof value.can_apply === "boolean" &&
-    isUpdateCheckReport(value.check) &&
-    isRecord(value.plan) &&
-    isRecord(value.summary)
+    strings(value.blocked_reasons) &&
+    isRecord(value.summary) &&
+    p.revision === value.revision &&
+    p.freshness.revision === value.revision &&
+    p.freshness.profile_revision === value.profile_revision &&
+    p.freshness.snapshot_fingerprint === value.snapshot_fingerprint &&
+    Array.isArray(p.rejected_confirmations) &&
+    Array.isArray(p.selections) &&
+    Array.isArray(p.compatibility_findings) &&
+    Array.isArray(p.alternatives) &&
+    Array.isArray(p.alternative_search?.incomplete) &&
+    p.actions.every(
+      (a) =>
+        isRecord(a) &&
+        strings(a.causes) &&
+        strings(a.conflict_reasons) &&
+        isRecord(a.target_location) &&
+        (!a.confirmation ||
+          (isRecord(a.confirmation.token) && strings(a.confirmation.reasons))),
+    )
   );
 }
-
+function isUpdatePlanPreview(value: unknown): value is UpdatePlanPreviewDto {
+  return (
+    isPreview(value) &&
+    isUpdateCheckReport(value.check) &&
+    value.check.profile_id === value.profile_id &&
+    value.check.profile_revision === value.profile_revision
+  );
+}
 function isMigrationPreview(
   value: unknown,
 ): value is ProfileMigrationPreviewDto {
   return (
-    isRecord(value) &&
-    typeof value.revision === "string" &&
-    typeof value.can_apply === "boolean" &&
+    isPreview(value) &&
     isRecord(value.environment_comparison) &&
     isRecord(value.world_safety) &&
+    strings(value.warnings) &&
     Array.isArray(value.items) &&
-    isRecord(value.summary) &&
-    isRecord(value.plan)
+    value.items.every(
+      (i: unknown) =>
+        isEntry(i) &&
+        !!migrationStatusMessageKey(i.status as MigrationItemStatus) &&
+        strings(i.reason_codes) &&
+        strings(i.available_decisions),
+    )
   );
 }
 
@@ -619,6 +683,10 @@ function isBackupSummaryList(value: unknown): value is ProfileBackupSummary[] {
       (item) =>
         isRecord(item) &&
         typeof item.backup_id === "string" &&
+        (item.transaction_id === null ||
+          typeof item.transaction_id === "string") &&
+        typeof item.file_count === "number" &&
+        typeof item.total_bytes === "number" &&
         typeof item.profile_id === "string" &&
         typeof item.world_compatibility_guaranteed === "boolean",
     )
@@ -630,7 +698,7 @@ export async function checkProfileUpdates(
 ): Promise<IpcResult<ProfileUpdateCheckReport>> {
   try {
     const data = await invoke<unknown>("check_profile_updates", { request });
-    if (!isUpdateCheckReport(data)) {
+    if (!isUpdateCheckReport(data) || data.profile_id !== request.profile_id) {
       return { ok: false, error: createAppError("PROVIDER_INVALID_RESPONSE") };
     }
     return { ok: true, data };
@@ -644,7 +712,11 @@ export async function planProfileUpdates(
 ): Promise<IpcResult<UpdatePlanPreviewDto>> {
   try {
     const data = await invoke<unknown>("plan_profile_updates", { request });
-    if (!isUpdatePlanPreview(data)) {
+    if (
+      !isUpdatePlanPreview(data) ||
+      data.profile_id !== request.profile_id ||
+      data.revision !== request.revision
+    ) {
       return { ok: false, error: createAppError("PROVIDER_INVALID_RESPONSE") };
     }
     return { ok: true, data };
@@ -674,7 +746,16 @@ export async function previewProfileMigration(
     const data = await invoke<unknown>("preview_profile_migration", {
       request,
     });
-    if (!isMigrationPreview(data)) {
+    if (
+      !isMigrationPreview(data) ||
+      data.profile_id !== request.profile_id ||
+      data.revision !== request.revision ||
+      data.environment_comparison.target_game_version !==
+        request.target_game_version.trim() ||
+      data.environment_comparison.target_loader !== request.target_loader ||
+      data.environment_comparison.target_loader_version !==
+        (request.target_loader_version?.trim() || null)
+    ) {
       return { ok: false, error: createAppError("PROVIDER_INVALID_RESPONSE") };
     }
     return { ok: true, data };

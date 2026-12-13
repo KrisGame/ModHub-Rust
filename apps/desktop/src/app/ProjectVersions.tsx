@@ -337,7 +337,7 @@ function VersionFiles({
   );
 }
 
-function VersionSupplement({
+export function VersionSupplement({
   action,
   view,
   version,

@@ -1,3 +1,10 @@
+import {
+  belongsTo,
+  committed,
+  executable,
+  sameSelection,
+} from "./profiles/useProfileChanges";
+import { filterChanges } from "./profiles/ChangeFiles";
 import { expect, it } from "vitest";
 import {
   applyUpdateCheckReport,
@@ -165,6 +172,7 @@ it("manages update selection, ignore, diff, block reasons, and context details",
       unavailable_count: 0,
     },
     plan: {
+      profile_snapshot: { complete: true, stale: false },
       revision: "plan-1",
       status: "fully_resolved",
       environment: {
@@ -197,6 +205,92 @@ it("manages update selection, ignore, diff, block reasons, and context details",
     },
   } as unknown as UpdatePlanPreviewDto;
 
+  const profile = { id: "p1", revision: "rev1" };
+  expect(belongsTo(fakePlanPreview, profile, "plan-1")).toBe(true);
+  expect(
+    belongsTo(fakePlanPreview, { ...profile, id: "another" }, "plan-1"),
+  ).toBe(false);
+  expect(
+    belongsTo(fakePlanPreview, { ...profile, revision: "rev2" }, "plan-1"),
+  ).toBe(false);
+  expect(belongsTo(fakePlanPreview, profile, "obsolete")).toBe(false);
+  expect(executable(fakePlanPreview)).toBe(true);
+  expect(executable({ ...fakePlanPreview, can_apply: false })).toBe(false);
+  expect(
+    executable({ ...fakePlanPreview, check: { ...report, stale: true } }),
+  ).toBe(false);
+  expect(
+    executable({
+      ...fakePlanPreview,
+      blocked_reasons: ["dependency_conflict"],
+    }),
+  ).toBe(false);
+  expect(
+    executable({
+      ...fakePlanPreview,
+      plan: { ...fakePlanPreview.plan, status: "blocked" },
+    }),
+  ).toBe(false);
+  expect(
+    executable({
+      ...fakePlanPreview,
+      plan: {
+        ...fakePlanPreview.plan,
+        rejected_confirmations: [
+          {
+            token: {
+              ...fakePlanPreview.plan.freshness,
+              action_fingerprint: "old",
+            },
+            reason: "obsolete",
+          },
+        ],
+      },
+    }),
+  ).toBe(false);
+  const selected = selectAllEligibleUpdates(state);
+  expect(sameSelection(selected, fakePlanPreview)).toBe(true);
+  expect(
+    sameSelection(selected, {
+      ...fakePlanPreview,
+      check: { ...report, entries: [e2] },
+    }),
+  ).toBe(false);
+  expect(
+    sameSelection(selected, {
+      ...fakePlanPreview,
+      check: {
+        ...report,
+        entries: [
+          makeEntry({
+            candidate: {
+              ...e1.candidate!,
+              candidate_version_id: { source: "modrinth", id: "v3" },
+            },
+          }),
+        ],
+      },
+    }),
+  ).toBe(false);
+  const tx = {
+    profile_id: "p1",
+    source_revision: "rev1",
+    state: "completed",
+    phase: "completed",
+    commit_stage: "finalized",
+  } as const;
+  expect(committed(tx, fakePlanPreview)).toBe(true);
+  for (const phase of [
+    "cancelled",
+    "failed",
+    "rolling_back",
+    "needs_repair",
+    "backing_up",
+  ] as const)
+    expect(committed({ ...tx, phase }, fakePlanPreview)).toBe(false);
+  expect(
+    committed({ ...tx, commit_stage: "sqlite_committed" }, fakePlanPreview),
+  ).toBe(false);
   const summaryView = toUpdateChangeSummaryView(fakePlanPreview);
   expect(summaryView.canApply).toBe(true);
   const details = buildUpdateContextDetails(e1, fakePlanPreview);
@@ -325,4 +419,84 @@ it("manages migration preview state, decisions, world safety, and global activit
     [],
   );
   expect(globalActivity.hasActiveWork).toBe(true);
+});
+
+it("filters versions, filenames and unknown states without changing the original selection order", () => {
+  const files = [
+    makeEntry({ title: "Mod 10", status: "indeterminate" }),
+    makeEntry({ title: "Mod 2", status: "metadata_unavailable" }),
+  ];
+  expect(
+    filterChanges(files, "SODIUM-1.1", "metadata_unavailable", "name", "en"),
+  ).toEqual([files[1]]);
+  expect(filterChanges(files, "", "indeterminate", "name", "ru")).toEqual([
+    files[0],
+  ]);
+  expect(filterChanges(files, "", "", "name", "en")).toEqual([
+    files[1],
+    files[0],
+  ]);
+  expect(filterChanges(files, "absent", "", "name", "ru")).toEqual([]);
+});
+
+it("resets prior migration decisions and confirmations on target or file changes", () => {
+  const state = {
+    ...createMigrationPreviewState("p", "1.21.1", "fabric"),
+    confirmations: [
+      {
+        revision: "r",
+        profile_revision: "p",
+        snapshot_fingerprint: "fp",
+        action_fingerprint: "a",
+      },
+    ],
+  };
+  const changed = setMigrationEntryDecision(state, "mod", { kind: "remove" });
+  expect(changed.confirmations).toEqual([]);
+  const vanilla = setMigrationTargetEnvironment(
+    { ...changed, confirmations: state.confirmations },
+    "1.21.2",
+    "vanilla",
+  );
+  expect(buildMigrationPreviewRequest(vanilla)).toMatchObject({
+    decisions: [],
+    confirmations: [],
+    target_loader: "vanilla",
+    target_loader_version: null,
+  });
+});
+
+it("never includes protected, unavailable or indeterminate items in a group", () => {
+  const entries = (
+    [
+      "pinned",
+      "manual_file",
+      "locally_modified",
+      "indeterminate",
+      "untracked",
+      "unknown_origin",
+      "manual_route",
+      "metadata_unavailable",
+      "disabled",
+      "up_to_date",
+      "incompatible",
+    ] as const
+  ).map((status) =>
+    makeEntry({ entry_key: status, status, auto_selectable: false }),
+  );
+  const state = applyUpdateCheckReport(createUpdateListState("profile"), {
+    entries,
+  } as ProfileUpdateCheckReport);
+  expect(selectAllEligibleUpdates(state).selectedKeys).toEqual([]);
+  expect(countStatuses(entries).up_to_date).toBe(1);
+  const ready = applyUpdateCheckReport(state, {
+    entries: [
+      ...entries,
+      makeEntry({ entry_key: "a" }),
+      makeEntry({ entry_key: "b" }),
+    ],
+  } as ProfileUpdateCheckReport);
+  expect(buildUpdatePlanRequest(selectAllEligibleUpdates(ready)).scope).toEqual(
+    { kind: "selected", entry_keys: ["a", "b"] },
+  );
 });

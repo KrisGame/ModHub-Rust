@@ -745,6 +745,7 @@ impl UpdateService {
             None,
             &selected_roots,
             &[],
+            &BTreeSet::new(),
             &validated.policy,
             &validated.relationship_choices,
             &validated.confirmations,
@@ -800,7 +801,7 @@ impl UpdateService {
             );
 
         let context = InstallPlanContext {
-            pins: BTreeMap::new(),
+            pins: retained_pins(&plan),
             workspace: None,
             memberships,
             extra_metadata: BTreeMap::new(),
@@ -1094,6 +1095,7 @@ impl UpdateService {
             Some(&target_env),
             &plan_roots,
             &removals,
+            &disable_entry_keys,
             &validated.policy,
             &validated.relationship_choices,
             &validated.confirmations,
@@ -1119,23 +1121,48 @@ impl UpdateService {
             blocked_reasons.push("profile_needs_repair".to_owned());
         }
 
-        let unresolved_manual = items.iter().any(|i| {
-            matches!(
-                i.status,
-                MigrationItemStatus::ManualResolution | MigrationItemStatus::ManualRoute
-            )
+        // An additional root does not imply a replacement of the chosen installed file.
+        let actions_by_key: BTreeMap<_, _> = plan
+            .actions()
+            .iter()
+            .filter_map(|a| Some((a.installed.as_ref()?.key.as_str(), a)))
+            .collect();
+        let mismatched = items.iter().any(|item| {
+            let action = actions_by_key.get(item.entry_key.as_str());
+            match item.chosen_decision {
+                MigrationDecisionKind::Auto => false,
+                MigrationDecisionKind::Keep => {
+                    action.is_some_and(|a| !matches!(a.kind, ReconciledActionKind::Keep))
+                }
+                MigrationDecisionKind::ReplaceWith => {
+                    item.target_file.is_none()
+                        || action.and_then(|a| a.target.as_ref()?.file.as_ref())
+                            != item.target_file.as_ref()
+                }
+                MigrationDecisionKind::Disable | MigrationDecisionKind::Remove => !action
+                    .is_some_and(|a| {
+                        matches!(
+                            a.kind,
+                            ReconciledActionKind::Remove { .. }
+                                | ReconciledActionKind::RequiresConfirmation { .. }
+                        )
+                    }),
+            }
         });
+        let unresolved_manual = mismatched
+            || items.iter().any(|i| {
+                matches!(
+                    i.status,
+                    MigrationItemStatus::ManualResolution | MigrationItemStatus::ManualRoute
+                )
+            });
         if unresolved_manual {
             blocked_reasons.push("manual_resolution_required".to_owned());
         }
 
         // Reflect plan-level confirmation requirements back onto items.
         for item in &mut items {
-            if let Some(action) = plan.actions().iter().find(|a| {
-                a.installed
-                    .as_ref()
-                    .is_some_and(|inst| inst.key == item.entry_key)
-            }) {
+            if let Some(action) = actions_by_key.get(item.entry_key.as_str()) {
                 if action.confirmation.is_some() && !action.confirmed {
                     item.confirmation_required = true;
                 }
@@ -1171,7 +1198,7 @@ impl UpdateService {
             );
 
         let context = InstallPlanContext {
-            pins: BTreeMap::new(),
+            pins: retained_pins(&plan),
             workspace: None,
             memberships,
             extra_metadata: BTreeMap::new(),
@@ -1744,6 +1771,11 @@ async fn evaluate_update_entry(
         base.block_reason = Some(UpdateBlockReason::DisabledFile);
         return Ok(base);
     }
+    if entry.origin == InstalledOrigin::Manual && entry.in_lockfile {
+        base.status = UpdateItemStatus::ManualFile;
+        base.block_reason = Some(UpdateBlockReason::ManualFile);
+        return Ok(base);
+    }
     if entry.origin == InstalledOrigin::Unknown
         || entry.project.is_none()
         || entry.version.is_none()
@@ -1957,7 +1989,7 @@ async fn evaluate_update_entry(
             .push("indeterminate_version_order".to_owned());
         return Ok(base);
     }
-    if detail_unavailable {
+    if detail_unavailable || current_version_obj.is_none() {
         base.status = UpdateItemStatus::MetadataUnavailable;
         base.block_reason = Some(UpdateBlockReason::MetadataUnavailable);
         return Ok(base);
@@ -2101,6 +2133,8 @@ async fn assess_migration_entry(
         return Ok(out);
     }
     if !entry.enabled {
+        out.available_decisions
+            .retain(|d| !matches!(d, MigrationDecisionKind::ReplaceWith));
         if matches!(decision, MigrationDecision::Remove) {
             out.status = MigrationItemStatus::Removed;
             out.reason_codes.push(MigrationReasonCode::RemovedByUser);
@@ -2111,6 +2145,25 @@ async fn assess_migration_entry(
         out.reason_codes
             .push(MigrationReasonCode::DisabledPreserved);
         return Ok(out);
+    }
+
+    if comparison.target_loader == ProfileLoader::Vanilla && entry.content_kind == ContentKind::Mod
+    {
+        out.available_decisions.retain(|d| {
+            matches!(
+                d,
+                MigrationDecisionKind::Disable | MigrationDecisionKind::Remove
+            )
+        });
+        if !matches!(
+            decision,
+            MigrationDecision::Disable | MigrationDecision::Remove
+        ) {
+            out.status = MigrationItemStatus::ManualResolution;
+            out.reason_codes
+                .push(MigrationReasonCode::VanillaTargetDisallowsModLoader);
+            return Ok(out);
+        }
     }
 
     // Explicit user actions: Disable / Remove / ReplaceWith / Keep
@@ -2150,6 +2203,15 @@ async fn assess_migration_entry(
                 .load_details_cached(version, cancel)
                 .await
                 .map_err(AppError::from)?;
+            if details.version.project != *project
+                || details.version.id != *version
+                || !is_version_compatible(&details.version, &entry.content_kind, target_env)
+            {
+                out.status = MigrationItemStatus::ManualResolution;
+                out.reason_codes
+                    .push(MigrationReasonCode::NoCompatibleVersionForTarget);
+                return Ok(out);
+            }
             let selected_file = if let Some(fid) = file {
                 details.files.iter().find(|f| &f.id == fid).cloned()
             } else {
@@ -2183,7 +2245,11 @@ async fn assess_migration_entry(
                     .push(MigrationReasonCode::ManualDownloadRequired);
                 return Ok(out);
             }
-            out.status = if source_switched {
+            let verified_alternative = source_switched
+                && entry.project.as_ref().is_some_and(|p| {
+                    confirmed_canonical_projects(p, memberships).contains(project)
+                });
+            out.status = if verified_alternative {
                 MigrationItemStatus::ReplaceWithAlternative
             } else {
                 match order {
@@ -2199,13 +2265,7 @@ async fn assess_migration_entry(
             }
             return Ok(out);
         }
-        MigrationDecision::Keep => {
-            out.status = MigrationItemStatus::Keep;
-            out.reason_codes
-                .push(MigrationReasonCode::AlreadyCompatible);
-            return Ok(out);
-        }
-        MigrationDecision::Auto => {}
+        MigrationDecision::Keep | MigrationDecision::Auto => {}
     }
 
     // Unknown or untracked local file without provider selection
@@ -2241,16 +2301,6 @@ async fn assess_migration_entry(
         return Ok(out);
     };
 
-    if comparison.target_loader == ProfileLoader::Vanilla && entry.content_kind == ContentKind::Mod
-    {
-        out.status = MigrationItemStatus::ManualResolution;
-        out.reason_codes
-            .push(MigrationReasonCode::VanillaTargetDisallowsModLoader);
-        out.reason_codes
-            .push(MigrationReasonCode::NoCompatibleVersionForTarget);
-        return Ok(out);
-    }
-
     let current_ver_id = entry.version.as_ref();
     let current_details = current_ver_id.and_then(|vid| {
         fetched_details
@@ -2276,7 +2326,18 @@ async fn assess_migration_entry(
             })
     });
 
-    if current_compatible && !policy.replace_compatible_installed {
+    if matches!(decision, MigrationDecision::Keep) && !current_compatible {
+        out.status = MigrationItemStatus::ManualResolution;
+        out.reason_codes.push(if current_details.is_some() {
+            MigrationReasonCode::NoCompatibleVersionForTarget
+        } else {
+            MigrationReasonCode::MetadataUnavailable
+        });
+        return Ok(out);
+    }
+    if current_compatible
+        && (!policy.replace_compatible_installed || matches!(decision, MigrationDecision::Keep))
+    {
         out.status = MigrationItemStatus::Keep;
         out.reason_codes
             .push(MigrationReasonCode::AlreadyCompatible);
@@ -2510,6 +2571,7 @@ async fn resolve_reconciliation_with_anchor(
     override_env: Option<&Environment>,
     roots: &[Selection],
     removals: &[RemovalRequest],
+    disable_entry_keys: &BTreeSet<String>,
     policy: &InstallationPolicy,
     relationship_choices: &BTreeSet<RelationshipChoice>,
     confirmations: &[ActionConfirmation],
@@ -2583,6 +2645,8 @@ async fn resolve_reconciliation_with_anchor(
     };
     let state_digest =
         build_context_state_digest(Some(&resolved.snapshot.state_fingerprint), datapack_world);
+    let state_digest =
+        crate::install_engine::bind_disabled_entries(state_digest, disable_entry_keys)?;
 
     let provider_refs: Vec<&dyn ContentProvider> = providers
         .values()
@@ -2905,6 +2969,16 @@ fn policy_permits_source_check(plan: &InstallPlan) -> bool {
                     | ReconciledActionKind::RequiresConfirmation { .. }
             )
         })
+}
+
+fn retained_pins(plan: &InstallPlan) -> BTreeMap<ProjectId, PinMode> {
+    plan.actions()
+        .iter()
+        .filter_map(|action| {
+            let pin = action.installed.as_ref()?.pin;
+            (pin != PinMode::None).then_some((action.target.as_ref()?.project.clone(), pin))
+        })
+        .collect()
 }
 
 fn plan_is_executable(plan: &InstallPlan) -> bool {

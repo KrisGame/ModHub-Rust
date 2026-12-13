@@ -961,7 +961,7 @@ fn update_manager_protects_pinned_manual_and_locally_modified_files() {
                     relationship_choices: vec![],
                     confirmations: vec![],
                 },
-                providers,
+                providers.clone(),
                 vec![],
                 &h.storage,
                 &h.jobs,
@@ -987,6 +987,73 @@ fn update_manager_protects_pinned_manual_and_locally_modified_files() {
             .find(|e| e.filename == "user-custom.jar")
             .unwrap();
         assert_eq!(custom_entry.status, UpdateItemStatus::Untracked);
+
+        let key = preview
+            .check
+            .entries
+            .iter()
+            .find(|e| e.pin == PinMode::Version)
+            .unwrap()
+            .entry_key
+            .clone();
+        let mut request = PlanUpdatesRequest {
+            revision: Uuid::new_v4(),
+            profile_id: pid,
+            scope: UpdateScope::Single { entry_key: key },
+            policy: PreviewPolicyInput::default(),
+            ignored_versions: vec![],
+            target_overrides: vec![],
+            java_version: None,
+            side: None,
+            datapack_world: None,
+            relationship_choices: vec![],
+            confirmations: vec![],
+        };
+        let protected = h
+            .updates
+            .plan_profile_updates(
+                request.clone(),
+                providers.clone(),
+                vec![],
+                &h.storage,
+                &h.jobs,
+            )
+            .await
+            .unwrap();
+        assert!(!protected.can_apply);
+        request.confirmations = protected
+            .plan
+            .actions
+            .iter()
+            .filter_map(|a| a.confirmation.as_ref().map(|c| c.token.clone()))
+            .collect();
+        assert!(!request.confirmations.is_empty());
+        let approved = h
+            .updates
+            .plan_profile_updates(request, providers, vec![], &h.storage, &h.jobs)
+            .await
+            .unwrap();
+        assert!(approved.can_apply, "{:?}", approved.blocked_reasons);
+        h.updates
+            .apply_profile_updates(
+                ApplyPlannedActionRequest {
+                    profile_id: pid,
+                    plan_revision: approved.plan.revision,
+                    expected_freshness: approved.plan.freshness,
+                },
+                &h.engine,
+            )
+            .await
+            .unwrap();
+        let saved = fs::read_to_string(dirs.root.join("lockfile.json")).unwrap();
+        let LockfileLoadOutcome::Valid(updated) = parse_lockfile_str(&saved, profile_id) else {
+            panic!("updated lockfile")
+        };
+        assert!(
+            updated.entries.iter().any(
+                |e| e.version == Some(mr_version("pinned_mod_v2")) && e.pin == PinMode::Version
+            )
+        );
     });
 }
 
@@ -2758,26 +2825,61 @@ fn migration_rejects_same_title_without_evidence_and_handles_locks_and_corrupted
         // 3. Cancellation & Concurrency lock check
         let cancel_rev = Uuid::new_v4();
         assert!(!h.updates.cancel_plan(cancel_rev));
+        let decision_request = |decision| ProfileMigrationRequest {
+            revision: cancel_rev,
+            profile_id: pid,
+            target_game_version: "1.21.1".to_owned(),
+            target_loader: ProfileLoader::Vanilla,
+            target_loader_version: None,
+            java_version: None,
+            side: None,
+            datapack_world: None,
+            policy: PreviewPolicyInput::default(),
+            decisions: vec![MigrationEntryDecision {
+                entry_key: mig_vanilla.items[0].entry_key.clone(),
+                decision,
+            }],
+            relationship_choices: vec![],
+            confirmations: vec![],
+        };
+        for decision in [MigrationDecision::Keep, MigrationDecision::Remove] {
+            let other = h
+                .updates
+                .preview_profile_migration(
+                    decision_request(decision.clone()),
+                    providers.clone(),
+                    vec![],
+                    &h.storage,
+                    &h.jobs,
+                )
+                .await
+                .unwrap();
+            if matches!(decision, MigrationDecision::Keep) {
+                assert!(!other.can_apply);
+                assert!(
+                    !other.items[0]
+                        .available_decisions
+                        .contains(&MigrationDecisionKind::Keep)
+                );
+            } else {
+                let disabled = h
+                    .updates
+                    .preview_profile_migration(
+                        decision_request(MigrationDecision::Disable),
+                        providers.clone(),
+                        vec![],
+                        &h.storage,
+                        &h.jobs,
+                    )
+                    .await
+                    .unwrap();
+                assert_ne!(other.snapshot_fingerprint, disabled.snapshot_fingerprint);
+            }
+        }
         let preview_disable = h
             .updates
             .preview_profile_migration(
-                ProfileMigrationRequest {
-                    revision: Uuid::new_v4(),
-                    profile_id: pid,
-                    target_game_version: "1.21.1".to_owned(),
-                    target_loader: ProfileLoader::Vanilla,
-                    target_loader_version: None,
-                    java_version: None,
-                    side: None,
-                    datapack_world: None,
-                    policy: PreviewPolicyInput::default(),
-                    decisions: vec![MigrationEntryDecision {
-                        entry_key: mig_vanilla.items[0].entry_key.clone(),
-                        decision: MigrationDecision::Disable,
-                    }],
-                    relationship_choices: vec![],
-                    confirmations: vec![],
-                },
+                decision_request(MigrationDecision::Disable),
                 providers,
                 vec![],
                 &h.storage,
