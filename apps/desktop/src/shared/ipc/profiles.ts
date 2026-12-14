@@ -70,6 +70,7 @@ export interface UpdateProfileInput {
 
 export interface CloneProfileInput {
   source_id: string;
+  expected_revision: string;
   name: string;
   copy_worlds?: boolean;
   copy_config?: boolean;

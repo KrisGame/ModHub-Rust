@@ -2879,6 +2879,19 @@ fn cancellation_before_and_during_commit_and_profile_concurrency() {
         });
         waiter.await;
 
+        let clone_err = storage
+            .profiles()
+            .clone_profile(modhub::profiles::CloneProfileInput {
+                source_id: prof_a.id.as_uuid(),
+                expected_revision: prof_a.revision,
+                name: "Blocked during download".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error_code_of(&clone_err), ErrorCode::ProfileLocked);
+        assert_eq!(storage.profiles().list(true).await.unwrap().len(), 2);
+
         // Second install on same profile A must fail with PROFILE_LOCKED!
         let lock_err = engine
             .execute_plan(

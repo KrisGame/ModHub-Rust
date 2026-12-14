@@ -79,6 +79,9 @@ it("blocks mutation during execution and recovery and preserves archive and dele
   expect(blockedReason("delete", profile, recovery)).toBe(
     "install.lock.rolling_back",
   );
+  expect(blockedReason("clone", { ...profile, state: "needs_repair" })).toBe(
+    "install.lock.needs_repair",
+  );
   expect(blockedReason("clone", { ...profile, state: "running" })).toBe(
     "install.lock.running",
   );
@@ -146,6 +149,7 @@ it("refuses a stale clone and passes the copy choices once the source has been r
   expect(ipc).toHaveBeenLastCalledWith("clone_profile", {
     request: {
       source_id: profile.id,
+      expected_revision: updated.revision,
       name: "Copy",
       copy_worlds: false,
       copy_config: true,

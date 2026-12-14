@@ -75,6 +75,7 @@ it("invokes profile lifecycle IPC commands and validates responses", async () =>
   mockedInvoke.mockResolvedValueOnce(sampleProfile);
   const cloned = await cloneProfile({
     source_id: sampleProfile.id,
+    expected_revision: sampleProfile.revision,
     name: "Clone",
     copy_worlds: true,
   });

@@ -1515,6 +1515,7 @@ fn recovery_handles_corrupted_and_unsupported_journals_ntfs_junction_and_profile
                     .profiles()
                     .clone_profile(CloneProfileInput {
                         source_id: pf.id.as_uuid(),
+                        expected_revision: pf.revision,
                         name: "Cloned Broken".into(),
                         copy_worlds: false,
                         copy_config: false,
@@ -1695,6 +1696,7 @@ fn recovery_enforces_locks_and_triggers_on_profile_open_ipc() {
                     .profiles()
                     .clone_profile(CloneProfileInput {
                         source_id: profile_id.as_uuid(),
+                        expected_revision: before.revision,
                         name: "Denied Clone".into(),
                         copy_worlds: false,
                         copy_config: false,

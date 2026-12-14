@@ -728,10 +728,21 @@ mod tests {
         assert_eq!(restored["state"], "draft");
         let rev3 = restored["revision"].as_str().unwrap().to_owned();
 
-        let cloned = invoke_ok(
-            "clone_profile",
-            json!({ "request": { "source_id": id, "name": "IPC Clone" } }),
+        let mut copy = json!({ "request": { "source_id": id, "name": "IPC Clone" } });
+        let missing = get_ipc_response(&main, request("clone_profile", copy.clone())).unwrap_err();
+        assert_eq!(missing["code"], "INVALID_REQUEST");
+        copy["request"]["expected_revision"] = json!(rev2);
+        let stale = get_ipc_response(&main, request("clone_profile", copy.clone())).unwrap_err();
+        assert_eq!(stale["code"], "PROFILE_REVISION_MISMATCH");
+        assert_eq!(
+            invoke_ok("list_profiles", json!({}))
+                .as_array()
+                .unwrap()
+                .len(),
+            1
         );
+        copy["request"]["expected_revision"] = json!(rev3);
+        let cloned = invoke_ok("clone_profile", copy);
         assert_ne!(cloned["id"], id);
 
         let deleted = invoke_ok(
@@ -755,7 +766,7 @@ mod tests {
             ),
             (
                 "clone_profile",
-                json!({ "request": { "source_id": dummy_id, "name": "Y" } }),
+                json!({ "request": { "source_id": dummy_id, "expected_revision": dummy_rev, "name": "Y" } }),
             ),
             (
                 "archive_profile",

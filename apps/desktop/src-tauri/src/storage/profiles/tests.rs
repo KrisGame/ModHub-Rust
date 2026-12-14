@@ -223,6 +223,7 @@ fn lifecycle_locks_busy_profile_and_enforces_revision_optimistic_concurrency() {
                     .profiles()
                     .clone_profile(CloneProfileInput {
                         source_id: running.id.as_uuid(),
+                        expected_revision: running.revision,
                         name: "Clone Blocked".into(),
                         ..Default::default()
                     })
@@ -332,6 +333,102 @@ fn lifecycle_locks_busy_profile_and_enforces_revision_optimistic_concurrency() {
 }
 
 #[test]
+fn clone_requires_revision_and_rejects_concurrent_and_stale_edits_without_residue() {
+    let (_root, paths) = fixture();
+    block_on(async {
+        let storage = Storage::open(&paths).await.unwrap();
+        let profiles = storage.profiles();
+        let source = profiles.create(fabric_input("Source")).await.unwrap();
+        let dirs = paths.verify_profile_dir(source.id).unwrap();
+        let config = dirs.game.join("config/mod.toml");
+        std::fs::write(&config, b"original").unwrap();
+        let mut json = serde_json::json!({
+            "source_id": source.id.as_uuid(), "name": "Copy", "copy_config": true
+        });
+        assert!(serde_json::from_value::<CloneProfileInput>(json.clone()).is_err());
+        json["expected_revision"] = serde_json::json!(source.revision);
+        let request: CloneProfileInput = serde_json::from_value(json).unwrap();
+
+        // Hold the writer so update takes the source lock but cannot commit yet.
+        let writer = storage
+            .pool_for_test()
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .unwrap();
+        let patch = serde_json::from_value(serde_json::json!({
+            "id": source.id.as_uuid(), "expected_revision": source.revision, "name": "Edited"
+        }))
+        .unwrap();
+        let mut update = std::pin::pin!(profiles.update(patch));
+        std::future::poll_fn(|cx| {
+            assert!(update.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        let locked = profiles.clone_profile(request.clone()).await.unwrap_err();
+        assert_eq!(error_code(&locked), "PROFILE_LOCKED");
+        writer.rollback().await.unwrap();
+        let edited = update.await.unwrap();
+        assert_ne!(source.revision, edited.revision);
+        let stale = profiles.clone_profile(request.clone()).await.unwrap_err();
+        assert_eq!(error_code(&stale), "PROFILE_REVISION_MISMATCH");
+
+        // Force a failure after copying, at publication in SQLite.
+        sqlx::query("CREATE TRIGGER reject_copy BEFORE INSERT ON profiles BEGIN SELECT RAISE(ABORT, 'test'); END")
+            .execute(storage.pool_for_test()).await.unwrap();
+        let failed = profiles
+            .clone_profile(CloneProfileInput {
+                expected_revision: edited.revision,
+                ..request
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error_code(&failed), "PROFILE_STORAGE_FAILED");
+        assert_eq!(profiles.list(true).await.unwrap().len(), 1);
+        assert_eq!(
+            std::fs::read_dir(dirs.root.parent().unwrap())
+                .unwrap()
+                .count(),
+            1
+        );
+        assert_eq!(std::fs::read(config).unwrap(), b"original");
+        assert_eq!(
+            profiles.get(source.id.as_uuid()).await.unwrap().revision,
+            edited.revision
+        );
+        storage.close().await;
+    });
+}
+
+#[test]
+fn clone_rejects_repair_state_even_without_a_pending_install_journal() {
+    let (_root, paths) = fixture();
+    block_on(async {
+        let storage = Storage::open(&paths).await.unwrap();
+        let profiles = storage.profiles();
+        let mut source = profiles.create(fabric_input("Repair")).await.unwrap();
+        for state in [ProfileState::Ready, ProfileState::NeedsRepair] {
+            source = profiles
+                .transition_state(source.id.as_uuid(), source.revision, state, "test")
+                .await
+                .unwrap();
+        }
+        let error = profiles
+            .clone_profile(CloneProfileInput {
+                source_id: source.id.as_uuid(),
+                expected_revision: source.revision,
+                name: "Rejected".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error_code(&error), "PROFILE_NEEDS_REPAIR");
+        assert_eq!(profiles.list(true).await.unwrap().len(), 1);
+        storage.close().await;
+    });
+}
+
+#[test]
 fn clone_respects_explicit_copy_flags_and_never_modifies_original() {
     let (_root, paths) = fixture();
     block_on(async {
@@ -352,6 +449,7 @@ fn clone_respects_explicit_copy_flags_and_never_modifies_original() {
             .profiles()
             .clone_profile(CloneProfileInput {
                 source_id: original.id.as_uuid(),
+                expected_revision: original.revision,
                 name: "Minimal Clone".into(),
                 copy_worlds: false,
                 copy_config: false,
@@ -369,6 +467,7 @@ fn clone_respects_explicit_copy_flags_and_never_modifies_original() {
             .profiles()
             .clone_profile(CloneProfileInput {
                 source_id: original.id.as_uuid(),
+                expected_revision: original.revision,
                 name: "Selective Clone".into(),
                 copy_worlds: true,
                 copy_config: true,
@@ -474,6 +573,7 @@ fn symlink_or_junction_escapes_are_refused_on_clone_and_delete() {
             .profiles()
             .clone_profile(CloneProfileInput {
                 source_id: p1.id.as_uuid(),
+                expected_revision: p1.revision,
                 name: "Must Fail".into(),
                 copy_worlds: true,
                 ..Default::default()
@@ -481,6 +581,12 @@ fn symlink_or_junction_escapes_are_refused_on_clone_and_delete() {
             .await
             .unwrap_err();
         assert_eq!(error_code(&clone_err), "PATH_INVALID");
+        assert_eq!(
+            std::fs::read_dir(p1_dirs.root.parent().unwrap())
+                .unwrap()
+                .count(),
+            1
+        );
         // No leaked clone row in DB
         assert_eq!(storage.profiles().list(true).await.unwrap().len(), 1);
 

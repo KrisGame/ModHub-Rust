@@ -473,11 +473,21 @@ impl<'a> ProfileService<'a> {
         const OP: &str = "clone_profile";
         let source_id = ProfileId::from_uuid(input.source_id)?;
         let name = validate_name(&input.name, OP)?;
+        let expected_revision = validate_v4_uuid(input.expected_revision, OP)?;
+        // Keep the source locked through copying and publication of the clone.
         let _src_guard = self.locks.try_acquire(source_id, OP)?;
 
         let source = self.get(source_id.as_uuid()).await?;
         if !source.state.allows_clone() {
-            return Err(AppError::new(ErrorCode::ProfileLocked, OP));
+            let code = if source.state == ProfileState::NeedsRepair {
+                ErrorCode::ProfileNeedsRepair
+            } else {
+                ErrorCode::ProfileLocked
+            };
+            return Err(AppError::new(code, OP));
+        }
+        if source.revision != expected_revision {
+            return Err(AppError::new(ErrorCode::ProfileRevisionMismatch, OP));
         }
         {
             let mut tx = self

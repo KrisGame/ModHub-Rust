@@ -78,6 +78,9 @@ export function blockedReason(
       return recovery.lockReasonKey ?? recovery.statusKey;
     }
   }
+  if (action === "clone" && profile.state === "needs_repair") {
+    return "install.lock.needs_repair";
+  }
   switch (profile.state) {
     case "installing":
     case "running":
@@ -111,7 +114,7 @@ export async function executeProfileAction(
     case "edit":
       return updateProfile({ ...metadata, ...revision });
     case "clone": {
-      // Clone has no revision parameter. Reject changes observed before submission.
+      // Check the displayed state early. Rust rechecks the revision under lock.
       const current = await getProfile(profile.id);
       if (!current.ok) return current;
       if (
@@ -125,6 +128,7 @@ export async function executeProfileAction(
       }
       return cloneProfile({
         source_id: profile.id,
+        expected_revision: profile.revision,
         name: String(fields.get("name") ?? ""),
         copy_worlds: fields.has("copy_worlds"),
         copy_config: fields.has("copy_config"),

@@ -164,6 +164,8 @@ Rust возвращает `INVALID_REQUEST` и `error.invalid_request` для л
 | `restore_profile` | `{ request: { id, expected_revision } }` | Восстановление строго из `archived` в `draft` с ротацией `revision` |
 | `delete_profile` | `{ request: { id, expected_revision, confirm: true }, confirm_recovery_loss?: boolean }` | Удаление изолированного каталога и записи БД. Для профиля в `needs_repair` требуется подтверждение потери данных восстановления. |
 
+С MH-E07-09 клиент передаёт в `CloneProfileInput` поля `source_id`, `expected_revision` (UUID v4 из открытой формы) и `name`. Флаги `copy_worlds`, `copy_config`, `copy_screenshots` по умолчанию выключены. Прежний запрос без ревизии возвращает `INVALID_REQUEST`. Rust под блокировкой источника отклоняет расхождение с `PROFILE_REVISION_MISMATCH` до создания каталога. Обновить данные и повторно получить решение пользователя. Занятый источник возвращает `PROFILE_LOCKED`, состояние `needs_repair` даже без активного журнала возвращает `PROFILE_NEEDS_REPAIR`. У копии собственная ревизия. Разрешения окна не изменились.
+
 Ошибки профилей используют стабильные коды `PROFILE_NOT_FOUND`, `PROFILE_LOCKED` (`retryable: true`), `PROFILE_REVISION_MISMATCH`, `PROFILE_INVALID_STATE` и `PROFILE_STORAGE_FAILED`.
 
 ## Менеджер загрузок

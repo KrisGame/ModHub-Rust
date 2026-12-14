@@ -149,7 +149,7 @@ impl ProfileState {
     }
 
     pub fn allows_clone(self) -> bool {
-        !self.is_busy()
+        matches!(self, Self::Draft | Self::Ready | Self::Archived)
     }
 
     pub fn allows_delete(self) -> bool {
@@ -292,6 +292,7 @@ pub struct UpdateProfileInput {
 #[serde(deny_unknown_fields)]
 pub struct CloneProfileInput {
     pub source_id: Uuid,
+    pub expected_revision: Uuid,
     pub name: String,
     #[serde(default)]
     pub copy_worlds: bool,
