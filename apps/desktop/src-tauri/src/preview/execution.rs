@@ -220,13 +220,13 @@ fn matches_draft(
 }
 pub(super) async fn prepare(
     mut input: ValidatedPreviewRequest,
-    pins: Option<Vec<PinModeDto>>,
+    pins: Option<WorkspaceOptions>,
     providers: &[Arc<dyn ContentProvider>],
     memberships: &[Membership],
     storage: Option<&Storage>,
     cancel: CancellationToken,
 ) -> Result<PreviewResult, AppError> {
-    let (Some(profile), Some(pins)) = (input.profile_id, pins) else {
+    let (Some(profile), Some((pins, preflight))) = (input.profile_id, pins) else {
         return execute_validated_preview(&input, providers, memberships, storage, cancel)
             .await
             .map(|dto| (dto, None));
@@ -294,10 +294,44 @@ pub(super) async fn prepare(
             providers,
             memberships,
             storage,
-            cancel,
+            cancel.clone(),
             workspace.as_ref(),
         )
         .await?;
+    }
+    if let (Some(check), Some(draft), Some(db)) = (preflight, workspace.as_ref(), storage)
+        && resolved.0.status() == PlanStatus::PartiallyResolved
+    {
+        let saved = db.profiles().get(profile.as_uuid()).await?;
+        if draft.profile_revision != Some(saved.revision)
+            || resolved.0.freshness().profile_revision != saved.revision
+        {
+            return Err(AppError::new(ErrorCode::PlanStale, OP));
+        }
+        // A numeric profile selection is a Java target, never a path to execute.
+        input.java_version = saved
+            .java_selection
+            .filter(|s| s.parse::<u16>().is_ok_and(|n| n > 0 && n.to_string() == *s));
+        let checked = check
+            .enrich(&mut input, &resolved.0, &resolved.2, &cancel)
+            .await?;
+        resolved = execute_validated_preview_plan(
+            &input,
+            providers,
+            memberships,
+            storage,
+            cancel.clone(),
+            Some(draft),
+        )
+        .await?;
+        if resolved.0.freshness().profile_revision != saved.revision
+            || !matches!(db.drafts().get(Some(profile.as_uuid())).await?,modhub::drafts::DraftLoadOutcome::Loaded(current) if !current.profile_revision_changed && &current.draft==draft)
+        {
+            return Err(AppError::new(ErrorCode::PlanStale, OP));
+        }
+        if resolved.0.status() == PlanStatus::FullyResolved {
+            checked.verify(&resolved.0, &resolved.2)?;
+        }
     }
     let (plan, snapshot, kinds, world) = resolved;
     let mut dto = project_plan(&plan, &kinds, world.as_deref(), snapshot);

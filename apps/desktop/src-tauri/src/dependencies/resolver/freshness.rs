@@ -893,6 +893,10 @@ impl CanonicalHasher {
             }
             None => self.bool(false),
         }
+        if let Some(artifact) = &meta.artifact {
+            self.tag("artifact.v1");
+            self.str(&serde_json::to_string(artifact).expect("serializable descriptor evidence"));
+        }
         match &meta.mod_ids {
             Some(ids) => {
                 self.bool(true);

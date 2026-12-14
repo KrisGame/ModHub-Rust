@@ -1,5 +1,6 @@
 import type { DraftRelationshipChoice } from "../shared/ipc/drafts";
 import type { Profile } from "../shared/ipc/profiles";
+import { reportPreflight } from "./preflight-progress";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AppError } from "../shared/ipc/app-error";
 import { sourceIdKey } from "../shared/ipc/catalog";
@@ -254,6 +255,7 @@ export interface DraftPreviewModel {
   requestRemoval: (key: string) => void;
   cancelRemoval: (key: string) => void;
   cancelPreview: () => void;
+  preflight?: () => void;
   retry: () => void;
 }
 
@@ -312,6 +314,7 @@ export function useDraftPreview(
   const [error, setError] = useState<AppError | null>(null);
   const [trigger, setTrigger] = useState(0);
 
+  const preflightRevision = useRef<string | null>(null);
   const seqRef = useRef(0);
   const inFlightRevisionRef = useRef<string | null>(null);
 
@@ -319,6 +322,7 @@ export function useDraftPreview(
     const rev = inFlightRevisionRef.current;
     if (rev) {
       inFlightRevisionRef.current = null;
+      reportPreflight();
       void cancelInstallationPreview(rev);
     }
   }, []);
@@ -400,14 +404,26 @@ export function useDraftPreview(
     setRecalculating(true);
     setStatus((current) => (current === "ready" ? "ready" : "loading"));
 
+    const checking = preflightRevision.current === request.revision;
+    preflightRevision.current = null;
+    reportPreflight();
     void previewInstallation(
       request,
       draft.profileId
         ? draft.selections.map((s) => s.pin ?? "none")
         : undefined,
+      checking
+        ? {
+            active: () =>
+              seq === seqRef.current &&
+              inFlightRevisionRef.current === request.revision,
+            report: reportPreflight,
+          }
+        : undefined,
     ).then((result) => {
       // Discard late / superseded responses strictly.
       if (seq !== seqRef.current) return;
+      reportPreflight();
       inFlightRevisionRef.current = null;
       setRecalculating(false);
 
@@ -712,6 +728,10 @@ export function useDraftPreview(
     requestRemoval,
     cancelRemoval,
     cancelPreview,
+    preflight: () => {
+      preflightRevision.current = draft.revision;
+      retry();
+    },
     retry,
   };
 }

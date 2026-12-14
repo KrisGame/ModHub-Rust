@@ -1,5 +1,6 @@
 //! Metadata-only compatibility. Each input record is bound to an exact scope.
 
+pub mod artifact;
 pub mod versions;
 
 use std::collections::BTreeMap;
@@ -31,7 +32,7 @@ pub struct Environment {
     pub side: Option<Side>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
 pub struct Constraint {
     pub syntax: Syntax,
     pub expression: String,
@@ -42,6 +43,7 @@ pub struct Constraint {
 /// to distinguish disagreement from a single known mismatch.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Metadata {
+    pub artifact: Option<artifact::Evidence>,
     pub kind: Option<ContentKind>,
     pub game_versions: Option<Vec<GameVersion>>,
     pub game_constraints: Option<Vec<Constraint>>,
@@ -381,6 +383,7 @@ pub fn assess_graph(
         State::CompatibleMetadata
     };
     let mut nodes = BTreeMap::new();
+    let provided = artifact::provided(graph, inputs);
     let mut ids = BTreeMap::<&str, Vec<(NodeId, bool)>>::new();
     for (id, node) in graph.nodes.iter().enumerate() {
         let subject = Subject::File(node.file.clone());
@@ -389,7 +392,10 @@ pub fn assess_graph(
             .get(&subject)
             .map(Vec::as_slice)
             .unwrap_or_default();
-        let report = assess(subject, environment, records);
+        let mut report = assess(subject, environment, records);
+        for evidence in records.iter().filter_map(|record| record.artifact.as_ref()) {
+            evidence.check(&provided, &mut report);
+        }
         state = state.max(report.state);
         nodes.insert(id, vec![report]);
         let lists: Vec<_> = records

@@ -1435,6 +1435,16 @@ fn validate_zip_archive(
     limits: &ArchiveSafetyLimits,
     cancel: Option<&CancellationToken>,
 ) -> Result<(), AppError> {
+    check_zip_entries(file, archive_bytes_len, limits, cancel, |_, _| Ok(()))
+}
+
+pub(crate) fn check_zip_entries(
+    file: &mut (impl Read + Seek),
+    archive_bytes_len: u64,
+    limits: &ArchiveSafetyLimits,
+    cancel: Option<&CancellationToken>,
+    mut visit: impl FnMut(&str, &[u8]) -> Result<(), AppError>,
+) -> Result<(), AppError> {
     const OP: &str = "validate_zip_archive";
     file.seek(SeekFrom::Start(0))
         .map_err(map_install_fs_error(OP))?;
@@ -1555,6 +1565,7 @@ fn validate_zip_archive(
             {
                 return Err(AppError::new(ErrorCode::LocalLimitExceeded, OP));
             }
+            visit(&raw_name, &chunk[..n])?;
         }
         if actual_entry != entry_size {
             return Err(AppError::new(ErrorCode::UnsafeArchive, OP));

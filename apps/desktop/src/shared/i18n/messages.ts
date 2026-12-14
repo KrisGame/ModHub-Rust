@@ -658,6 +658,10 @@ export const en = {
     "Incomplete or unverified metadata is not confirmed compatibility.",
   previewMetadataNote:
     "Metadata compatibility does not guarantee runtime compatibility.",
+  "preflight.check": "Download & check JARs",
+  "preflight.downloading": "Downloading mods to cache…",
+  "preflight.analyzing": "Checking JARs and metadata…",
+  "preflight.resolving": "Resolving dependencies again…",
   previewRecalculating: "Recalculating plan…",
   previewCancelled: "Preview calculation was cancelled.",
   previewStalePlan:
@@ -1487,6 +1491,10 @@ export const ru = {
     "Неполные или неподтверждённые данные не считаются подтверждённой совместимостью.",
   previewMetadataNote:
     "Совместимость по метаданным не гарантирует отсутствие конфликтов при запуске.",
+  "preflight.check": "Скачать и проверить JAR",
+  "preflight.downloading": "Скачиваем моды в кеш…",
+  "preflight.analyzing": "Проверяем JAR и метаданные…",
+  "preflight.resolving": "Повторно проверяем зависимости…",
   previewRecalculating: "Пересчитываем план…",
   previewCancelled: "Расчёт предпросмотра отменён.",
   previewStalePlan:

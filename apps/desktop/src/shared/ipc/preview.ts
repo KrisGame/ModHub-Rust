@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
-import { createAppError, normalizeIpcError } from "./app-error";
+import { listenActivityEvent } from "./activity-events";
+import { createAppError, normalizeIpcError, isRecord } from "./app-error";
 import type { IpcResult } from "./app-error";
 import type { ProjectId, Source } from "./catalog";
 import type { AssessedRelationship, ProjectFile, VersionId } from "./project";
@@ -409,14 +410,37 @@ export function isPlanDto(value: unknown): value is InstallPlanDto {
   );
 }
 
+export type PreflightStage = "downloading" | "analyzing" | "resolving";
 export async function previewInstallation(
   request: PreviewRequest,
   pins?: PinMode[],
+  preflight?: {
+    active: () => boolean;
+    report: (stage: PreflightStage) => void;
+  },
 ): Promise<IpcResult<InstallPlanDto>> {
+  let off: (() => void) | undefined;
   try {
+    if (preflight && pins) {
+      off = await listenActivityEvent("preview:preflight", (payload) => {
+        if (
+          isRecord(payload) &&
+          payload.revision === request.revision &&
+          preflight.active() &&
+          (payload.stage === "downloading" ||
+            payload.stage === "analyzing" ||
+            payload.stage === "resolving")
+        )
+          preflight.report(payload.stage);
+      });
+      if (!preflight.active())
+        return { ok: false, error: createAppError("PROVIDER_CANCELLED") };
+    }
     const data = await invoke<unknown>(
       "preview_installation",
-      pins ? { request, pins } : { request },
+      pins
+        ? { request, pins, ...(preflight ? { preflight: true } : {}) }
+        : { request },
     );
     if (!isPlanDto(data)) {
       return { ok: false, error: createAppError("PROVIDER_INVALID_RESPONSE") };
@@ -424,6 +448,8 @@ export async function previewInstallation(
     return { ok: true, data };
   } catch (error) {
     return { ok: false, error: normalizeIpcError(error) };
+  } finally {
+    off?.();
   }
 }
 

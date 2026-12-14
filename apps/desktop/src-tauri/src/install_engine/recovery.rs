@@ -202,7 +202,10 @@ impl InstallEngine {
         self.recover_locked_profile(profile_id).await
     }
 
-    async fn profile_needs_recovery_check(&self, profile_id: ProfileId) -> Result<bool, AppError> {
+    pub(crate) async fn profile_needs_recovery_check(
+        &self,
+        profile_id: ProfileId,
+    ) -> Result<bool, AppError> {
         let profile = match self.0.storage.profiles().get(profile_id.as_uuid()).await {
             Ok(p) => p,
             Err(e) if error_code_of(&e) == ErrorCode::ProfileNotFound => return Ok(false),

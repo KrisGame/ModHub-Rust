@@ -289,6 +289,12 @@ fn collect(
                         Some("optional") => DependencyKind::Optional,
                         Some("incompatible") => DependencyKind::Incompatible,
                         Some(other) => DependencyKind::Other(other.into()),
+                        None if descriptor.loader == Loader::NeoForge
+                            && dependency.get("type").is_none()
+                            && dependency.get("mandatory").is_none() =>
+                        {
+                            DependencyKind::Required
+                        }
                         None => match dependency.get("mandatory").and_then(Value::as_bool) {
                             Some(true) => DependencyKind::Required,
                             Some(false) => DependencyKind::Optional,

@@ -1,4 +1,5 @@
 import type { Installation } from "./useInstallation";
+import { usePreflightLabel } from "./preflight-progress";
 import { installPhaseMessageKey } from "../shared/ipc/updates";
 import { useRef, useState } from "react";
 import { useTranslate } from "../shared/i18n/LocaleProvider";
@@ -72,6 +73,7 @@ export function InstallationPreviewPanel({
   defaultExpanded?: boolean;
 }) {
   const t = useTranslate();
+  const stage = usePreflightLabel();
   const [expanded, setExpanded] = useState(defaultExpanded);
   const clearDialog = useRef<HTMLDialogElement>(null);
   const detailsButton = useRef<HTMLButtonElement>(null);
@@ -129,7 +131,7 @@ export function InstallationPreviewPanel({
           )}
           {recalculating && (
             <span className="preview-recalculating" role="status">
-              {t("previewRecalculating")}
+              {t(stage ?? "previewRecalculating")}
             </span>
           )}
           {plan && (
@@ -592,7 +594,12 @@ export function InstallationPreviewPanel({
                         </span>
                         <span>
                           {finding.reasons
-                            .map((r) => `${r.field}:${r.code}`)
+                            .map((r) =>
+                              [
+                                `${r.field}:${r.code}`,
+                                ...(r.field === "mod_ids" ? r.expected : []),
+                              ].join(" · "),
+                            )
                             .join(", ")}
                         </span>
                       </li>
@@ -945,9 +952,18 @@ function ApplyBar({ workspace: w }: { workspace: Installation }) {
           {w.profile && (
             <a href={"#profiles/" + w.profile.id}>{t("profiles.workspace")}</a>
           )}
-          {w.profile && !w.model.recalculating && (
-            <button onClick={w.model.retry}>{t("workspaceRefresh")}</button>
-          )}
+          {w.profile &&
+            !w.model.recalculating &&
+            (w.saved &&
+            !w.model.isPlanStale &&
+            plan?.status === "partially_resolved" &&
+            w.model.draft.selections.some((s) => s.kind === "mod") ? (
+              <button className="install-preflight" onClick={w.model.preflight}>
+                {t("preflight.check")}
+              </button>
+            ) : (
+              <button onClick={w.model.retry}>{t("workspaceRefresh")}</button>
+            ))}
           <button
             className="install-primary"
             disabled={!w.canApply}

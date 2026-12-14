@@ -1,3 +1,4 @@
+import { usePreflightLabel } from "./preflight-progress";
 import { memo, useEffect, useRef, useState } from "react";
 import {
   controlActivity,
@@ -355,6 +356,11 @@ function useSelectedDownload() {
   };
 }
 
+function PreflightProgress() {
+  const t = useTranslate();
+  const stage = usePreflightLabel();
+  return stage ? <div role="status">{t(stage)}</div> : null;
+}
 function PanelContents({
   snapshot,
   navigate,
@@ -385,6 +391,7 @@ function PanelContents({
     (starting && recoveries.length === 0 ? 1 : 0);
   return (
     <>
+      <PreflightProgress />
       <CountSummary entries={counts} active={active} />
       {starting && (
         <LoadingState label={t("install.recovery.checking_incomplete")} />
@@ -664,6 +671,7 @@ export function DownloadsPage() {
   const chosen = snapshot.downloads.find((row) => row.id === selected);
   return (
     <div className="downloads-workspace">
+      <PreflightProgress />
       <CountSummary entries={byGroup} active={byGroup.active} />
       <div className="activity-toolbar ui-surface">
         <SearchInput

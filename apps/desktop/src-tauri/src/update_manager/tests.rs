@@ -200,6 +200,7 @@ impl ContentProvider for MockProvider {
         static CAPS: std::sync::OnceLock<Capabilities> = std::sync::OnceLock::new();
         CAPS.get_or_init(|| Capabilities {
             operations: vec![
+                Operation::Search,
                 Operation::Project,
                 Operation::Versions,
                 Operation::Files,
@@ -217,10 +218,29 @@ impl ContentProvider for MockProvider {
 
     fn search(
         &self,
-        _request: SearchRequest,
+        request: SearchRequest,
         _cancel: CancellationToken,
     ) -> ProviderFuture<'_, Page<Project>> {
-        Box::pin(async { Err(SourceError::Unsupported(Operation::Search)) })
+        Box::pin(async move {
+            let items = self
+                .projects
+                .lock()
+                .unwrap()
+                .values()
+                .filter(|project| {
+                    request
+                        .query
+                        .as_ref()
+                        .is_none_or(|q| project.title.contains(q))
+                })
+                .cloned()
+                .collect();
+            Ok(Page {
+                items,
+                total: None,
+                continuation: Continuation::End,
+            })
+        })
     }
 
     fn project(&self, id: ProjectId, _cancel: CancellationToken) -> ProviderFuture<'_, Project> {
@@ -2980,3 +3000,5 @@ impl TestErrorExt for AppError {
         }) == Some(code)
     }
 }
+
+mod lifecycle;

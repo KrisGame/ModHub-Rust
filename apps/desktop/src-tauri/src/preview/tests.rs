@@ -1070,7 +1070,7 @@ fn workspace_binds_pin_profile_snapshot_and_consumes_handle_once() {
         let prepare = |pin| {
             execution::prepare(
                 ValidatedPreviewRequest::validate(request.clone(), "preview_installation").unwrap(),
-                Some(vec![pin]),
+                Some((vec![pin], None)),
                 &providers,
                 &[],
                 Some(&storage),

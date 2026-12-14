@@ -1,6 +1,6 @@
 use serde::Deserialize;
 use tauri::ipc::{InvokeBody, Request};
-use tauri::{AppHandle, Manager, Runtime, State};
+use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 use uuid::Uuid;
 
 use crate::{
@@ -16,6 +16,8 @@ use modhub::jobs::JobManager;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PreviewArgs {
+    #[serde(default)]
+    preflight: bool,
     #[serde(default)]
     pins: Option<Vec<crate::preview::PinModeDto>>,
     request: PreviewRequest,
@@ -55,11 +57,51 @@ pub(crate) async fn preview_installation<R: Runtime>(
     request: Request<'_>,
 ) -> Result<InstallPlanDto, AppError> {
     let args: PreviewArgs = parse(request, "preview_installation")?;
+    let preflight = if args.preflight {
+        if args.pins.is_none() || args.request.profile_id.is_none() {
+            return Err(AppError::invalid_request("preview_installation"));
+        }
+        let manager = app
+            .try_state::<crate::DownloadManagerState>()
+            .and_then(|state| state.inner().clone())
+            .ok_or_else(|| {
+                AppError::new(
+                    crate::error::ErrorCode::StorageUnavailable,
+                    "preflight_artifact",
+                )
+            })?;
+        let handle = app.clone();
+        let revision = args.request.revision;
+        Some(crate::preview::Preflight {
+            manager,
+            progress: std::sync::Arc::new(move |stage| {
+                let _ = handle.emit_to(
+                    "main",
+                    "preview:preflight",
+                    serde_json::json!({"revision":revision,"stage":stage}),
+                );
+            }),
+        })
+    } else {
+        None
+    };
     if let Some(profile_id) = args.request.profile_id
         && let Some(engine_state) = app.try_state::<InstallEngineState>()
         && let Some(engine) = engine_state.inner()
     {
-        engine.recover_profile(profile_id).await?;
+        if args.preflight {
+            if engine
+                .profile_needs_recovery_check(modhub::profiles::ProfileId::from_uuid(profile_id)?)
+                .await?
+            {
+                return Err(AppError::new(
+                    crate::error::ErrorCode::ProfileNeedsRepair,
+                    "preflight_artifact",
+                ));
+            }
+        } else {
+            engine.recover_profile(profile_id).await?;
+        }
     }
     let providers = catalog.preview_providers();
     let memberships = catalog.preview_memberships();
@@ -72,7 +114,7 @@ pub(crate) async fn preview_installation<R: Runtime>(
                 memberships,
                 storage,
                 jobs.inner(),
-                Some(pins),
+                Some((pins, preflight)),
             )
             .await;
     }

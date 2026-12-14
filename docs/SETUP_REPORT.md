@@ -772,3 +772,121 @@ Windows WebView2, одно тестовое окно и отдельный ка�
 `just quality-critical` и вложенный рецепт Q3 вернули **3**. Проверены Clippy, rustfmt, Cargo check, ESLint, Prettier, TypeScript, Vite и релизная сборка Windows. Успешны 267 Rust-тестов (159 lib и 108 main), пропущены 10 ignored, включая четыре provider_live. Прошли 101 тест Vitest в 22 файлах и два теста валидатора плагинов. `just agent-check` на рабочем дереве с MH-P03-04 вернул **0**. Gitleaks проверил рабочие файлы, индекс и историю. pnpm audit не обнаружил известных уязвимостей, cargo audit оставил четыре предупреждения unmaintained для chrono, zbus_names, zvariant и zvariant_derive.
 
 DEFERRED для e2e и benchmark до активации штатных рецептов, для cargo deny до настройки политики лицензий и источников. BLOCKED отсутствуют. Размер главного чанка Vite 676,56 кБ. Оптимизация и комплексные ресурсные замеры отложены до E13. Родительский MH-E07-08 завершён локально, E07 остаётся открытым до MH-E07-09.
+
+## MH-E07-09
+
+**14.12.2026 · E07 принят локально с ограничениями.** Ветка `codex/mh-e07-08b`, база `049d20c`. Исправление клонирования выделено в `ee96d7e`. При повторной проверке использованы отдельные профили и только официальные данные Modrinth. Игровой код не запускался. Локальные журналы и снимки находятся в игнорируемых каталогах `.modhub/e0709` и `.modhub/e0709p`. E08 не начат.
+
+### Матрица E07
+
+Критерии взяты из [§10–12 ТЗ](../MODHUB_SPEC.md?plain=1#L359). Имена тестов ниже относятся к повторному прогону Q3. Предыдущие нативные прогоны отмечены номером среза.
+
+| ID | Компонент | Проверка и наблюдение | Итог | Граница |
+|---|---|---|---|---|
+| BUILD-01 | Resolver, InstallPlan | `plan_retains_exact_selection_and_provenance_and_counts_the_shared_file_once`, live AppleSkin + Continuity дали три файла | PASS | Один физический Fabric API на обе required-связи в A |
+| BUILD-02 | Resolver, preview | `loader_change_recomputes_compatibility_and_revision` пересчитал совместимость и ревизию | PASS | Смена окружения профиля через миграцию |
+| BUILD-03 | DraftService, SQLite | `draft_persists_across_restart_and_isolates_profiles_and_standalone`, WebView2 после рестарта показал два выбора и пустой снимок профиля | PASS | План пересчитывается |
+| BUILD-04 | DraftSelectionRecord, InstallPlan, lockfile | Точный файл удержан в preview и установке, `pinned_version_and_pinned_file_block_changes_until_confirmed` | DEFERRED | Контракт E07 проверен. Сравнение экспорта и установки требует экспортёра E08 |
+| DL-01 | DownloadManager, Activity Center | `concurrent_downloads_and_low_priority_icon_pool_progress_bounded`, переходы и пауза во время скачивания в [08F](#mh-e07-08f) | PASS | Нагрузка UI измерялась отдельно |
+| DL-02 | RetryPolicy, cache, InstallEngine | `retries_transient_and_retry_after_but_stops_on_permanent_http_errors`, `rejects_corrupt_download_and_manual_restricted_actions_and_disk_full` | PASS | HTTP-фикстуры |
+| DL-03 | Range, If-Range | `pause_resume_with_valid_range_and_cancel_cleanup_work`, `etag_change_200_instead_of_206_416_and_unsupported_range_restart_cleanly` | PASS | При смене ресурса скачивание заново |
+| DL-04 | SQLite, staging | `recovery_after_restart_reconciles_part_removes_orphans_and_resumes`, после рестарта WebView2 сохранилась история трёх операций | PASS | Незавершённая очередь проверена в Rust |
+| INST-01 | InstallEngine, recovery | `fault_injection_handles_backup_apply_lockfile_and_sqlite_failures`, `real_process_kill_recovery_across_critical_boundaries` | PASS | Точки отказа перечислены ниже |
+| INST-02 | InstallEngine | `cancellation_before_and_during_commit_and_profile_concurrency` сохранил исходный профиль до commit, завершил начатый commit | PASS | Отмена только на безопасной границе |
+| INST-03 | Проверка архивов | `rejects_malicious_zip_slip_bomb_ads_reserved_and_symlink_archives`, тест junction каталога игры | PASS | Для обрабатываемых архивов E07 |
+| INST-04 | ProfileLockRegistry | Тест конкуренции INST-02 отклонил вторую установку и клонирование, отдельный профиль доступен | PASS | Один экземпляр ядра |
+| INST-05 | Бюджет диска, recovery | Тест DL-02 и `recovery_protects_against_corrupt_backup_missing_staging_external_edits_and_disk_full` | PASS | Инъекция нехватки места |
+| PROF-01 | AppPaths, ProfileService | `two_profiles_are_isolated_and_persisted_across_restart` проверил отдельные каталоги Fabric и Forge | PASS | Без запуска игры |
+| PROF-02 | ProfileSnapshot, watcher, UI | `external_rename_and_removal_invalidate_only_the_selected_profile`, внешний файл и фокус в [08C](#mh-e07-08c) | PASS | Нативный watcher в E13 |
+| PROF-03 | Состояния, блокировки | `lifecycle_locks_busy_profile_and_enforces_revision_optimistic_concurrency`, recovery при открытии | PASS | Смоделировано running. Реальный процесс игры вне E07 |
+| PROF-04 | clone_profile | `clone_respects_explicit_copy_flags_and_never_modifies_original`, гонки, ошибка INSERT, junction и IPC | PASS | Копируются выбранные деревья |
+| PROF-05 | UpdateService, backup | `migration_fault_recovery_and_stale_plan_rejection`, WebView2 и байтовая сверка мира и копии | PASS | Без конвертации мира |
+| LOCAL-01 | Локальный снимок | `snapshot_reconciles_all_six_statuses_and_four_content_types_read_only`, неизвестный JAR остановил автомиграцию | PASS | Нет автоматического присвоения источника |
+| MH-E07-09 live | PreviewService, Modrinth, DownloadManager, InstallEngine | Два профиля, шесть установленных файлов, пять уникальных SHA-256, два completed/finalized, сверка после рестарта | PASS | Для B явно добавлен Fabric API, запуск игры не выполнялся |
+
+### Исходная блокировка Modrinth до preflight
+
+В Windows WebView2 выбраны Minecraft 1.21.1, Fabric 0.16.14, клиент, релизы. Поиск, выбор версии и файла в инспекторе, запись черновика и повторный расчёт через IPC выполнены для обоих профилей. Для сети отладочная сборка меняла только корень данных. После временного `provider_error` повторный расчёт вернул следующие данные.
+
+- AppleSkin `b5ZiCjAr` и Continuity `kSPJ4hQv` указали Fabric API `P7dR8mSH` как required. Выбран `xAFIszFy`, три уникальных файла, 4 550 623 байта. Для Continuity выбран основной JAR.
+- Indium `Z8VpxxGh`, 105 000 байт, потребовал точную версию Sodium `RncWhTxD`. Два файла, 1 087 671 байт.
+
+Оба результата дали `compatibility_state=unknown`, `partially_resolved`, `plan_id=null`. У версий нет подтверждённых ограничений loader version, Java и стороны, у файлов также недостаёт сведений о loader и mod IDs. `preview/execution.rs::prepare` очищает клиентские подсказки, а `enrich` получает от провайдера тип и версии игры. Смена кандидата не восполнила эти поля. После перезапуска у первого профиля два выбора и ноль установленных файлов. В live-хранилище ноль транзакций установки. Это исходное состояние до изменений 14 декабря. Проверка обязательных условий в `verify_executable` сохранена.
+
+Отдельно проверены декларации Modrinth для Fabric 1.20.1. Wizards `sN5qsxEU` требует проект `XvoWJaA2` без закрепления версии. У проверенного подходящего по фильтрам релиза `mvZvOSVL` есть required-связи с `9s6osm5g`, `8ooWzSQP`, `gedNE4y2` и `5aaWibi9`. Это наблюдение по API для выбранной версии. Полный транзитивный граф через Resolver не подтверждён.
+
+### Повторная проверка 14 декабря
+
+Исходный вывод одинаков для пяти точных версий. У `Subject::Version` отсутствовали loader_version, java, side. У `Subject::File` дополнительно отсутствовали loader и mod_ids. Провайдер давал версию игры, список загрузчиков версии и межпроектные связи. Этих данных было недостаточно для проверки конкретного файла. `prepare` отбрасывал неподтверждённые клиентские данные, включая Java. `runtime` различает отсутствие записи и подтверждённое отсутствие ограничения. Теперь применяется последнее только для поддерживаемой схемы после разбора архива.
+
+| Modrinth и внутренний mod ID | Объявления точного JAR | Вклад в граф |
+|---|---|---|
+| b5ZiCjAr · appleskin 3.0.6+mc1.21 | Обе стороны, Fabric Loader ≥0.15.10, Java и Minecraft без отдельного ограничения в корне | fabric-api `*`, внутри cloth-config и cloth-basic-math |
+| kSPJ4hQv · continuity 3.0.0+1.21 | Клиент, Loader ≥0.15.0, Minecraft `>=1.21 <=1.21.1`, Java без ограничения | fabric-api ≥0.100.1 |
+| xAFIszFy · fabric-api 0.116.19+1.21.1 | Обе стороны, Loader ≥0.15.11, Java ≥21, Minecraft `>=1.21- <1.21.2-` | 49 вложенных JAR, включая fabric-renderer-api-v1 3.4.1+b4d813fc19 |
+| Z8VpxxGh · indium 1.0.35+mc1.21 | Клиент, Loader ≥0.8.0, Minecraft `~1.21.0`, Java без ограничения | sodium 0.5.11, fabric-renderer-api-v1 ≥3.4.0, fabric-resource-loader-v0 ≥0.4.0 |
+| RncWhTxD · sodium 0.5.11+mc1.21 | Клиент, Loader ≥0.12.0, Minecraft `1.21.x`, Java без ограничения | Пять вложений, в том числе требуемые rendering-data-attachment-v1 и rendering-fluids-v1 с префиксом fabric-, а также fabric-resource-loader-v0 1.1.3+b559734490. Запрет indium ≤1.0.28 не затрагивает выбранную версию |
+
+По [Fabric v1](https://wiki.fabricmc.net/documentation:fabric_mod_json_spec) пропущенный environment означает обе стороны, depends и breaks обязательны, suggests и conflicts не создают жёстких требований. По [Quilt](https://raw.githubusercontent.com/QuiltMC/rfcs/master/specification/0002-quilt.mod.json.md) учитываются minecraft.environment, обе стороны по умолчанию и optional. Сложные условия остаются неизвестными. В [Forge](https://docs.minecraftforge.net/en/latest/gettingstarted/modfiles/) требуется mandatory, в [NeoForge](https://docs.neoforged.net/docs/gettingstarted/modfiles/) отсутствие type в современной схеме означает required. Отсутствие versionRange допускает любую версию, side по умолчанию BOTH относится к зависимости. Версия FML не доказывает версию Forge. Одного TOML для вывода о стороне мода недостаточно. Live-проверка ограничена Fabric.
+
+| Проверенный файл | Байты | SHA-256 |
+|---|---:|---|
+| appleskin-fabric-mc1.21-3.0.6.jar | 1 082 585 | `9a19cec1294b1bc708392a08e6926dcb85d7378ec5ad909a4b6fcb8bc3bfeaa2` |
+| continuity-3.0.0+1.21.jar | 1 014 044 | `99fd46b834874d167ea2349a9a72947cbfa7192f927aa99bbeb4b0637aa208d4` |
+| fabric-api-0.116.19+1.21.1.jar | 2 453 994 | `45eaea339da225d036151f1781566fd57359679f565e4677e040e448617db86d` |
+| indium-1.0.35+mc1.21.jar | 105 000 | `13bd78303315ca8f08ea19dfacce8566e152c56615e93a07c490965f390d4ed8` |
+| sodium-fabric-0.5.11+mc1.21.jar | 982 671 | `3bf1783f9081d28067457734eff52f4579b6b8378c075663784684f6f2f1aa37` |
+
+В обеих изолированных сборках Minecraft 1.21.1, Fabric Loader 0.16.14, клиент, в профиле задана Java 21. Использовано штатное приложение с заменой только корня хранилища в локальной debug-сборке. Точные сохранённые выборы воспроизведены через IPC. Действия проверки, просмотра и применения выполнены в WebView2, A на английском, B на русском. Видны фактические стадии получения, анализа и повторного разрешения. Исходное создание, поиск и выбор из инспектора проверялись ранее. Неизменённые экраны и бенчмарки повторно не проверялись.
+
+- До применения A и B сохранили исходные ревизии draft. Нет установочных транзакций, lockfile и файлов модов. В кеше пять артефактов и ноль удержаний.
+- A получила `fully_resolved`, непустой plan_id и одну общую зависимость Fabric API. Установлено 4 550 623 байта. В lockfile две явные записи и одна автоматически выбранная зависимость с explicit=false.
+- В B исходная пара осталась `partially_resolved`, plan_id=null. Единственный недостающий модуль — fabric-renderer-api-v1 ≥3.4.0. После явного добавления Fabric API получен исполняемый план. Установлено 3 541 665 байт. Sodium выбран по точной required-связи, explicit=false.
+- Повторное чтение установленных архивов выявило в A 54 дескриптора и 54 уникальных mod ID, в B 57 и 52 соответственно. У всех 14 и 15 разных целей depends кроме Minecraft, Java и Fabric Loader есть поставщик в соответствующей сборке. Пример транзитивной цепочки в B — Indium → Sodium → fabric-rendering-data-attachment-v1 → fabric-block-view-api-v2. Пять модулей поставляются одновременно внутри Sodium и Fabric API. Проверены ограничения на версии, выбор конкретного экземпляра загрузчиком во время игры не тестировался.
+- В двух каталогах ровно по три JAR. Целостность ZIP проверена, SHA-1/512 сверены с ожидаемыми хешами Modrinth, SHA-1/256/512 с lockfile и журналом операций. Пять уникальных артефактов на 17 завершённых записей очереди, 12 записей с одинаковыми created_at и completed_at, включая все шесть шагов установки. Pin count в итоге нулевой.
+- SQLite integrity_check вернул ok, foreign_key_check пуст. Две транзакции completed/finalized, шесть операций, совпадение целевых ревизий с профилями и lockfile. После остановки и повторного запуска в обоих профилях ready, три enabled/managed, complete=true, stale=false, предупреждений нет. Activity сохранил обе завершённые установки.
+
+Одно независимое статическое security-review preflight выявило высокий риск зачёта вложения другого загрузчика или неактивного родителя и два средних риска по суммарному объёму метаданных и автоматическому восстановлению при предварительной проверке. После исправления обход ограничен активной веткой, лимиты проверяются до накопления следующего узла, IPC проверяет необходимость восстановления без его запуска. Отрицательные тесты покрывают ветвление, лимиты, повреждение, хеш, отмену и устаревание. Расширений прав Tauri нет.
+
+### Сквозная проверка и отказоустойчивость
+
+- **Rust, локальный HTTP.** `profile_lifecycle_from_search_to_migration_and_clone_disposal` использует поиск тестового провайдера, чтение сохранённого черновика, доменный план через `install_initial`, DownloadManager и InstallEngine. Проверены байты при отключении и включении, поиск обновления, замена 1 → 2, миграция на 1.21.2 с версией 3, копирование мира и конфигурации, архивирование, возврат из архива в draft и удаление копии. Активный неотслеживаемый JAR потребовал ручного решения. Попытка Disable в пробном прогоне дала `plan_blocked`. В итоговом тесте смоделирован явный перенос JAR пользователем из mods в корень game с пересчётом плана. Проверены неизменные байты, исходный профиль и backup. Автоматическое отключение такого файла не подтверждено. Этот тест вызывает доменный движок и не доказывает допуск модов через PreviewService.
+- **Зависимости.** На HTTP прошли `install_single_file_and_dependencies_commits_fs_lockfile_and_sqlite_consistently`, `install_shared_dependency_without_duplication` и пакетное обновление с новыми и изменёнными зависимостями. Resolver проверил прямые и транзитивные связи, diamond, отсутствие необязательной ветви, несовместимую версию, конфликт точных и транзитивных ограничений, pins, неполные метаданные и неизвестную совместимость. `incomplete_reverse_dependencies_never_mark_destructive_change_safe` сохранил ограничение обратных связей. `preview_handles_manual_route_policy_change_and_pinned_confirmations` и `unavailable_source_and_manual_route_never_auto_download` проверили ручной маршрут CurseForge. Предположительные связи не считались обязательными.
+- **Очередь.** Проверены отдельная отмена ожидания общей загрузки, явное возобновление после паузы, удержание кеша до применения, отмена и повтор. Vitest проверил локализацию групп, ошибку и неизвестный прогресс, поздние события, однократное уведомление о ремонте, установку и восстановление. История и связи с профилем дополнительно проверены в [08F](#mh-e07-08f).
+- **Аварийные границы.** Завершение процесса после создания журнала, staging, копирования до записи шага, во время применения, после записи файла, после применения ФС, после публикации lockfile, перед commit SQLite, после commit до финализации и после финализации. Повторные остановки во время восстановления, проверка идемпотентности, файлов, ревизий, lockfile и состояния журнала. Повреждённые или неподдерживаемые журналы, недоступные копии, внешние правки и junction проверены отдельно, включая сохранение данных при needs_repair. Для миграции проверены откат после AfterFsApplied и восстановление при BeforeSqliteCommit. Результат ограничен проверенными отказами и завершением процесса. Аппаратное отключение питания не моделировалось.
+
+### Spatial Glass и профиль ресурсов
+
+WebView2 158, 1920×1080 dark EN comfortable, 1366×768 light RU compact, 1024×768 dark RU visual, 480×420 light compact EN и RU с reduced motion и отключённой прозрачностью. Проверены библиотека, профиль, каталог, инспектор, локальный контент, черновик, подтверждение установки, загрузки, обновления, миграция и индикация ремонта. Проверены Enter, Escape, Home/End и горизонтальное переполнение документа и целевых панелей. На узком экране уведомление можно закрыть, содержимое доступно прокруткой. При перезагрузке страниц во время запросов Vite зарегистрировал предупреждения Tauri о пропавших callback. Состояние needs_repair для UI задано в отдельной тестовой записи. Проверку аварий выполнял Rust.
+
+В изолированном WebView2 с MockProvider и LocalHttpServer из [08G](#mh-e07-08g) установлен ресурс-пак Aurora, применено обновление и выполнена миграция. Проверены SHA-1/256/512 по lockfile, SQLite integrity_check и foreign_key_check, совпадение ревизий и три completed/finalized. В backup сверены хеш manifest и четыре файла (level.dat, регион, конфигурация, lockfile). После рестарта в локальном контенте виден управляемый aurora3.zip 3.0.0, в снимке три завершённые загрузки и установки. Подмена данных, провайдера и loopback действовала только в тестовой сборке.
+
+Сводка существующих замеров на Windows. Короткие серии имеют разные условия и не задают порог приёмки.
+
+| Измерение | Результат | Работа E13 |
+|---|---|---|
+| [Сканирование](#mh-e07-06), [снимок с IPC](#mh-e07-08c) | 100 / 500 / 1000 JAR в debug. Сканирование 137 / 610 / 1236 мс. Полный вызов 487 / 1396 / 2730 мс, включая сканирование | Нативный watcher с debounce, обновление изменённых записей, раздельные замеры I/O, сериализации и IPC |
+| Виртуализация и Liquid Glass | Каталог до 720 элементов, 16 карточек или 7 строк списка, таблица 9–11. У локального списка 9–12 строк. TaskDuration при 100 профилях 113,36 / 82,81 мс со стеклом и без, при прокрутке 1000 файлов 189,74 / 197,74 мс | Проверить области blur, длительную прокрутку, GPU, память процесса и комплексную нагрузку |
+| Планы и Activity Center | 24 строки на страницу, старт PlanActions для 1000 действий 4,5 мс. 80 событий для трёх загрузок дали одно чтение за окно 160 мс | Сопоставить задержку события и кадра, проверить стоимость повторной отрисовки и памяти |
+| Vite | 676,56 кБ в 08G, 676,67 кБ в первом прогоне 09, 678,32 кБ после preflight (197,80 кБ gzip) | Разделить код по маршрутам и тяжёлым диалогам, сравнить холодный старт и загрузку чанков |
+
+### Клонирование и ревью
+
+Обязательная `expected_revision` сверяется под общей блокировкой источника до работы с каталогом. При актуальной ревизии возвращается новый draft, без поля INVALID_REQUEST, при устаревшей ревизии PROFILE_REVISION_MISMATCH. Конкурирующие update и установка, busy-состояния, NTFS junction, выборочное копирование и отказ SQLite после копирования проверены тестами. При проверенных ошибках не осталось строки и каталога копии. Гарантия охватывает общий ProfileLockRegistry. Аварийное прерывание самого клонирования не проверялось.
+
+В WebView2 воспроизведено клонирование needs_repair при отсутствии журнала. После исправления повтор дал PROFILE_NEEDS_REPAIR, кнопка заблокирована. Одно независимое статическое security-review выявило два старых payload в тесте IPC. Обновлены позитивный и запрещённый вызовы, добавлены отказы для отсутствующей и устаревшей ревизии. `profiles_ipc_validates_payload_and_scope` прошёл. Других критических или высоких замечаний по изменению нет.
+
+### Первичный прогон Q3 до preflight
+
+- **PASS.** `just agent-check` 0 на рабочем дереве, 2 теста валидатора, 270 Rust (159 lib + 111 main), 101 Vitest в 22 файлах, rustfmt, Prettier, Clippy, ESLint, Cargo check, TypeScript, actionlint, Vite и Windows x64 release. Gitleaks проверил рабочие файлы, индекс и историю. Cargo audit проверил 520 зависимостей по 1641 advisory, уязвимостей не выявлено, остались предупреждения unmaintained для chrono, zbus_names, zvariant и zvariant_derive. pnpm audit не выявил известных уязвимостей.
+- **DEFERRED.** Q3 и `just quality-critical` вернули 3. Отдельно `just e2e` и `just benchmark` вернули 2, рецепты не активированы. cargo-deny отсутствует, политика лицензий и источников ещё не задана. Hosted CI не запускался. Из 10 ignored в общем Rust-прогоне 6 измерений и 4 live-теста. Из них отдельно запускался только тест графа.
+- **FAIL вне Q3.** `cargo test --locked --test provider_live modrinth_dependency_graph_live -- --ignored --exact --nocapture --test-threads=1` вернул 101. В первых двух прогонах для Wizards получены Limit(Time), затем Provider(Timeout/Unavailable), последний запуск завершился Timeout. Это не меняет результата тестов на фиксированных данных.
+- Исходная блокировка по live-установке снята повторной проверкой 14 декабря.
+
+### Итоговый Q3 и решение
+
+14 декабря после исправлений ревью `just quality-critical` и вложенный Q3 вернули **3**. Прошли 278 Rust-тестов (160 lib и 118 main), 103 Vitest в 22 файлах. Ошибок нет. В Rust пропущены 6 измерений и 4 opt-in live-теста. Проверка Wizards из первого прогона повторно не запускалась. Вместо повтора неизменённых проверок выполнены два целевых live-сценария выше. Отдельно прошли 2 теста валидатора и `just agent-check` на рабочем дереве с кодом 0.
+
+- **PASS.** rustfmt, Prettier, Clippy, ESLint, TypeScript, Cargo check, actionlint, Vite, Windows x64 release без упаковки. Gitleaks проверил рабочие файлы, индекс и историю. Cargo audit проверил 520 зависимостей по 1645 записям. Сохранились предупреждения unmaintained для chrono, zbus_names, zvariant и zvariant_derive. Известных уязвимостей cargo audit и pnpm audit не выявили. Vite предупредил о размере основного чанка.
+- **DEFERRED.** Политика cargo deny ожидает утверждения. Рецепты e2e и benchmark не активированы. Hosted CI не запускался. Сравнение экспорта в BUILD-04 относится к E08.
+- **Итог.** 18 требований PASS, в BUILD-04 подтверждено закрепление при установке, проверка экспорта отложена. Дополнительный обязательный критерий live PASS. Блокировок текущего этапа по результатам проверок нет. MH-E07-09 и E07 завершены локально с ограничениями. Реализация E08 не начиналась.

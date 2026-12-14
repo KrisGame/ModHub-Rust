@@ -1,4 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
+import { listenActivityEvent } from "./activity-events";
 import { invoke } from "@tauri-apps/api/core";
 import {
   cancelInstallationPreview,
@@ -8,6 +9,7 @@ import {
 } from "./preview";
 import type { InstallPlanDto, PreviewRequest } from "./preview";
 
+vi.mock("./activity-events", () => ({ listenActivityEvent: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
 }));
@@ -126,4 +128,48 @@ it("formats known bytes safely including u128 strings", () => {
   expect(formatKnownBytes("2048", "en")).toBe("2 KiB");
   expect(formatKnownBytes("1048576", "en")).toBe("1 MiB");
   expect(formatKnownBytes("36893488147419103230", "en")).toContain("TiB");
+});
+
+it("only reports matching preflight stages and disconnects on completion", async () => {
+  const report = vi.fn(),
+    off = vi.fn();
+  vi.mocked(listenActivityEvent).mockImplementationOnce(
+    async (name, receive) => {
+      expect(name).toBe("preview:preflight");
+      receive({ revision: "other", stage: "downloading" });
+      for (const stage of ["downloading", "invented", "analyzing", "resolving"])
+        receive({ revision: sampleRequest.revision, stage });
+      return off;
+    },
+  );
+  mockedInvoke.mockResolvedValueOnce(samplePlan);
+  await previewInstallation(sampleRequest, ["none"], {
+    active: () => true,
+    report,
+  });
+  expect(mockedInvoke).toHaveBeenCalledWith("preview_installation", {
+    request: sampleRequest,
+    pins: ["none"],
+    preflight: true,
+  });
+  expect(report.mock.calls.flat()).toEqual([
+    "downloading",
+    "analyzing",
+    "resolving",
+  ]);
+  expect(off).toHaveBeenCalledOnce();
+});
+it("does not start a cancelled preflight after subscribing", async () => {
+  const off = vi.fn();
+  vi.mocked(listenActivityEvent).mockResolvedValueOnce(off);
+  const result = await previewInstallation(sampleRequest, ["none"], {
+    active: () => false,
+    report: vi.fn(),
+  });
+  expect(result).toMatchObject({
+    ok: false,
+    error: { code: "PROVIDER_CANCELLED" },
+  });
+  expect(mockedInvoke).not.toHaveBeenCalled();
+  expect(off).toHaveBeenCalledOnce();
 });

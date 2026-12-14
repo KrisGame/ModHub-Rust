@@ -54,6 +54,9 @@ use uuid::Uuid;
 use crate::storage::Storage;
 
 mod execution;
+mod preflight;
+pub(crate) use preflight::Preflight;
+type WorkspaceOptions = (Vec<PinModeDto>, Option<Preflight>);
 pub(crate) use execution::ApplyArgs;
 
 const MAX_ROOTS: usize = 64;
@@ -141,7 +144,7 @@ impl PreviewService {
         memberships: Vec<Membership>,
         storage: Option<Storage>,
         jobs: &JobManager,
-        pins: Option<Vec<PinModeDto>>,
+        pins: Option<WorkspaceOptions>,
     ) -> Result<InstallPlanDto, AppError> {
         if self.closed.is_cancelled() {
             return Err(AppError::new(
