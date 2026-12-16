@@ -6,12 +6,54 @@ param(
         'dev', 'test', 'test-rust', 'test-ui', 'lint', 'format', 'build', 'audit', 'e2e', 'benchmark',
         'quality', 'quality-quick', 'quality-feature', 'quality-critical', 'secrets-check', 'ci-check',
         'infra-lint', 'infra-format')]
-    [string]$Command
+    [string]$Command,
+    [switch]$Brief
 )
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 $repoRoot = Split-Path -Parent $PSScriptRoot
+
+if ($Brief) {
+    $checks = @('verify', 'check', 'agent-check', 'test', 'test-rust', 'test-ui', 'lint', 'format',
+        'build', 'audit', 'e2e', 'benchmark', 'quality', 'quality-quick', 'quality-feature',
+        'quality-critical', 'secrets-check', 'ci-check', 'infra-lint', 'infra-format')
+    if ($Command -notin $checks) { throw "Brief mode is only available for finite checks." }
+
+    $logDirectory = Join-Path $repoRoot '.modhub/check-logs'
+    $null = New-Item -ItemType Directory -Force -Path $logDirectory
+    $runId = [IO.Path]::GetRandomFileName()
+    $logPath = Join-Path $logDirectory "$Command-$runId.log"
+    $pwshName = if ($IsWindows) { 'pwsh.exe' } else { 'pwsh' }
+    $pwsh = Join-Path $PSHOME $pwshName
+    Write-Host "RUN $Command | $logPath"
+    & $pwsh -NoProfile -NonInteractive -File $PSCommandPath -Command $Command *> $logPath
+    $code = $LASTEXITCODE
+
+    $summaryPattern = '^\s*(VERIFIED (?:\d+ shared Skills|Gitleaks|completed checks|product compilation)|DEFERRED\b|BLOCKED\b|FAILED\b|warning:|\(!\)|test result:|Test Files\s|Tests\s|Finished .*\brelease\b|No known vulnerabilities found)'
+    $summary = @(Select-String -LiteralPath $logPath -Pattern $summaryPattern |
+        ForEach-Object { $_.Line.Trim() } | Select-Object -Unique -First 32)
+    if ($code -notin @(0, 2, 3)) {
+        $diagnosticPattern = '^\s*(?:error(?:\[[^\]]+\])?:|FAILED\b|BLOCKED\b|thread .+ panicked at|.*\bFAILED\s*$|FAIL\s+)'
+        $diagnostics = @(Select-String -LiteralPath $logPath -Pattern $diagnosticPattern -Context 1, 2 |
+            Select-Object -First 4)
+        if ($diagnostics.Count -gt 0) {
+            $summary += @($diagnostics | ForEach-Object {
+                $_.Context.PreContext
+                $_.Line
+                $_.Context.PostContext
+            })
+        } else {
+            $summary += @(Get-Content -LiteralPath $logPath -Tail 10)
+        }
+    }
+    $summary | ForEach-Object { $_.Trim() } | Select-Object -Unique | ForEach-Object {
+        if ($_.Length -gt 300) { Write-Host "$($_.Substring(0, 300))…" } else { Write-Host $_ }
+    }
+    Write-Host "EXIT $code | $logPath"
+    exit $code
+}
+
 $pnpmName = if ($IsWindows) { 'pnpm.cmd' } else { 'pnpm' }
 $requiredFiles = @(
     'MODHUB_SPEC.md', 'AGENTS.md', 'README.md', 'CONTRIBUTING.md', 'SECURITY.md',
@@ -322,7 +364,8 @@ try {
         'doctor' { $exitCode = Show-Doctor }
         { $_ -in @('status', 'context') } {
             $state = Get-Content -LiteralPath 'docs/PROJECT_STATE.md' -Raw
-            foreach ($heading in @('Current stage', 'Current task', 'Blockers')) {
+            $headings = if ($Command -eq 'status') { @('Current stage', 'Current task', 'Blockers') } else { @('Current task', 'Blockers') }
+            foreach ($heading in $headings) {
                 Write-Host "$heading | $(Get-StateSection -Text $state -Heading $heading)"
             }
             if ($Command -eq 'status') {
@@ -330,10 +373,7 @@ try {
                 if ($LASTEXITCODE -ne 0) { throw 'Git could not read this repository. Check ownership or use a scoped trust setting for this directory.' }
             } else {
                 Write-Host "Next | $(Get-StateSection -Text $state -Heading 'Next recommended task')"
-                Write-Host 'Read | AGENTS.md -> docs/PROJECT_STATE.md -> docs/TASKS.md -> docs/SPEC_INDEX.md'
-                Write-Host 'Architecture | docs/ARCHITECTURE.md, docs/adr/README.md'
-                Write-Host 'Agent workflows | docs/CONTEXT_STRATEGY.md, docs/SKILLS_INDEX.md'
-                Write-Host 'Validation | docs/SETUP_REPORT.md'
+                Write-Host 'Read | AGENTS.md, docs/PROJECT_STATE.md, docs/TASKS.md, docs/SPEC_INDEX.md'
             }
         }
         'verify' { Invoke-Verification }

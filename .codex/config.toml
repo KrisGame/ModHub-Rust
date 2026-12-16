@@ -6,3 +6,6 @@ url = "https://developers.openai.com/mcp"
 
 [mcp_servers.context7]
 url = "https://mcp.context7.com/mcp"
+
+[plugins."tokeneconomizer@modhub-local"]
+enabled = true

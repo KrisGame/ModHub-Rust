@@ -1,4 +1,4 @@
-"""Offline validation for ModHub's project-scoped Codex files."""
+"""Offline validation and synchronization for ModHub's agent configuration."""
 
 import json
 import re
@@ -26,6 +26,16 @@ DOCS = (
 SERVERS = {
     "openaiDeveloperDocs": "https://developers.openai.com/mcp",
     "context7": "https://mcp.context7.com/mcp",
+}
+ANTIGRAVITY_TOOLS = {
+    "architect": ("read_file", "run_command"),
+    "researcher": ("read_file", "run_command"),
+    "rust-developer": ("read_file", "edit_file", "write_file", "run_command"),
+    "frontend-developer": ("read_file", "edit_file", "write_file", "run_command"),
+    "ui-auditor": ("read_file", "run_command"),
+    "qa-reviewer": ("read_file", "run_command"),
+    "security-reviewer": ("read_file", "run_command"),
+    "performance-reviewer": ("read_file", "run_command"),
 }
 SENSITIVE = re.compile(
     r"-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----"
@@ -131,6 +141,24 @@ def roles():
     return result
 
 
+def antigravity_files(all_roles, servers):
+    base = ROOT / ".agents"
+    files = {}
+    for _, role in all_roles:
+        name = role["name"]
+        description = json.dumps(role["description"], ensure_ascii=False)
+        tools = "\n".join(f"  - {tool}" for tool in ANTIGRAVITY_TOOLS[name])
+        files[base / "agents" / f"{name}.md"] = (
+            f"---\nname: {name}\ndescription: {description}\n"
+            f"subagent: true\nmainAgent: false\nmodel: inherit\n"
+            f"commandExecutionPolicy: sandbox\ntools:\n{tools}\n---\n\n"
+            f"{role['developer_instructions'].strip()}\n"
+        )
+    config = {"mcpServers": {name: {"serverUrl": url} for name, url in servers.items()}}
+    files[base / "mcp_config.json"] = json.dumps(config, indent=2, sort_keys=True) + "\n"
+    return files
+
+
 def check_links(path, source_lines):
     for match in re.finditer(r"\]\(([^)\s]+)\)", read(path)):
         url = urlsplit(match[1])
@@ -158,7 +186,7 @@ def validate_plugins(plugins):
             raise Invalid("Only the reviewed local plugin's boolean enabled flag is allowed.")
 
 
-def verify_project():
+def verify_project(sync=False):
     all_skills = skills()
     all_roles = roles()
     config = toml_data(ROOT / ".codex" / "config.toml")
@@ -168,10 +196,20 @@ def verify_project():
     } or type(config["agents"]["max_concurrent_threads_per_session"]) is not int:
         raise Invalid("Unexpected project config or child-agent limit.")
     servers = config.get("mcp_servers", {})
-    if not isinstance(servers, dict) or any(
-        name not in SERVERS or server != {"url": SERVERS[name]} for name, server in servers.items()
-    ):
+    if servers != {name: {"url": url} for name, url in SERVERS.items()}:
         raise Invalid("Project MCP must use verified documentation endpoints without local credentials.")
+    files = antigravity_files(all_roles, SERVERS)
+    for path, expected in files.items():
+        if sync:
+            if path.is_symlink() or path.resolve() != path:
+                raise Invalid(f"Cannot sync nonportable file: {path.relative_to(ROOT)}")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(expected, encoding="utf-8", newline="\n")
+        if read(path) != expected:
+            raise Invalid(f"Antigravity configuration differs: {path.relative_to(ROOT)}. Run agent-sync.")
+    defined_roles = (ROOT / ".agents" / "agents").iterdir()
+    if any((path.suffix == ".md" or path.is_dir()) and path not in files for path in defined_roles):
+        raise Invalid("Unexpected Antigravity role definition.")
     docs = [ROOT / "docs" / name for name in DOCS]
     spec = (ROOT / "MODHUB_SPEC.md").read_text(encoding="utf-8").splitlines()
     for path in docs + [path for path, _ in all_skills]:
@@ -182,8 +220,8 @@ def verify_project():
         "docs/SETUP_REPORT.md",
     ):
         read(ROOT / relative)
-    print(f"VERIFIED {len(all_skills)} Skills, {len(all_roles)} role files, project TOML and internal links.")
-    print(f"CONFIGURED {len(servers)} project MCP declarations. Live connection is checked separately.")
+    print(f"VERIFIED {len(all_skills)} shared Skills, {len(all_roles)} roles per client, and internal links.")
+    print(f"CONFIGURED {len(servers)} matching MCP servers per client. Live connection is checked separately.")
 
 
 def main(command):
@@ -195,10 +233,10 @@ def main(command):
         for _, metadata in skills():
             print(f"VERIFIED {metadata['name']} | {metadata['description']}")
         print("Index: docs/SKILLS_INDEX.md")
-    elif command == "agent-check":
-        verify_project()
+    elif command in {"agent-check", "agent-sync"}:
+        verify_project(sync=command == "agent-sync")
     else:
-        raise Invalid("Expected agents, skills, or agent-check.")
+        raise Invalid("Expected agents, skills, agent-check, or agent-sync.")
 
 
 if __name__ == "__main__":

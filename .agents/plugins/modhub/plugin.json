@@ -1,0 +1,6 @@
+{
+  "name": "modhub",
+  "displayName": "ModHub Workspace",
+  "version": "1.0.0",
+  "description": "Project MCP server (Context7) and 8 specialized subagents migrated from Codex for ModHub development."
+}

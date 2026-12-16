@@ -15,4 +15,5 @@ just check
 - [Техническое задание](MODHUB_SPEC.md) и [навигация по требованиям](docs/SPEC_INDEX.md).
 - [Задачи](docs/TASKS.md) и [дорожная карта](docs/ROADMAP.md).
 - [Руководство разработчика](docs/DEVELOPMENT.md), [правила работы](CONTRIBUTING.md) и [безопасность](SECURITY.md).
+- [Работа с ModHub в Codex и Antigravity](docs/AGENT_INFRASTRUCTURE.md).
 - [Контракт начальной команды IPC](docs/API_CONTRACTS.md).

@@ -1,0 +1,20 @@
+{
+  "name": "modhub-local",
+  "interface": {
+    "displayName": "ModHub Local"
+  },
+  "plugins": [
+    {
+      "name": "tokeneconomizer",
+      "source": {
+        "source": "local",
+        "path": "./.modhub/tokeneconomizer-7993da5/tokeneconomizer"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

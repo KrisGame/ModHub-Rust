@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "context7": {
+      "serverUrl": "https://mcp.context7.com/mcp"
+    },
+    "openaiDeveloperDocs": {
+      "serverUrl": "https://developers.openai.com/mcp"
+    }
+  }
+}

@@ -11,7 +11,8 @@
 |---|---|
 | `just doctor` | Проверяет PowerShell, инструменты, диски и обязательные файлы. Отсутствие just допускает прямой запуск. |
 | `just status` | Показывает этап, задачу, блокеры и Git porcelain status. |
-| `just context` | Печатает короткие поля состояния и ссылки на нужные файлы. |
+| `just context` | Печатает текущий срез, блокеры, следующий шаг и пути к источникам контекста. |
+| `pwsh -NoProfile -File ./scripts/modhub.ps1 -Command quality-critical -Brief` | Печатает краткий результат Q3, сохраняет полный вывод в `.modhub/check-logs/` и возвращает код проверки. Режим также доступен для отдельных проверок. |
 | `just verify` | Проверяет обязательные файлы, синтаксис PowerShell, настройки, ссылки индекса и SHA-256 ТЗ. |
 | `just bootstrap` | Установка frontend по frozen lockfile и `cargo fetch --locked`. |
 | `just check` | Проверяет инфраструктуру, `cargo check --workspace --locked` и TypeScript. |
